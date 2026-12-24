@@ -37,6 +37,11 @@ Công cụ chạy local trên **máy Mac** (và **Windows**) giúp quay video đ
    - Món nào chưa có ảnh sẽ hiện ngay ở mục *"Sản phẩm trong đơn hôm nay"* -> bạn chỉ cần copy ảnh trên Shopee rồi nhấn **`Cmd+V` (`Ctrl+V`)** để dán ảnh một lần duy nhất!
 2. **Đóng hàng**: Sang tab **Bàn Đóng Hàng** -> bấm **`🔴 BẮT ĐẦU CA QUAY LIÊN TỤC`**.
    - Cầm tờ phiếu in nhiệt mới đặt ngửa dưới camera ~1 giây -> App kêu **"TÍT!"**, tự chốt mốc kết thúc của đơn trước, mở mốc bắt đầu của đơn mới và hiển thị **Ảnh sản phẩm + Màu/Size + Số lượng (cảnh báo nổi bật nếu SL >= 2)**.
-   - Nếu phiếu bị nhăn/mờ: gõ **4–5 ký tự cuối** của mã đơn vào ô tìm nhanh rồi nhấn `Enter` (hoặc bấm `F4` chuyển đơn tiếp theo, `F2` kết thúc đơn cuối ca).
-3. **Khi khách khiếu nại / cần tìm video**: Sang tab **Tra Cứu Video** -> gõ mã đơn hoặc mã vận đơn -> Video tự động **tua thẳng đến đúng giây bắt đầu đóng đơn đó**. Bấm **`✂️ Xuất Clip Đơn Này (.mp4)`** để tải ngay đoạn video ~1 phút của riêng đơn đó gửi lên sàn/Zalo!
-4. **Lưu trữ 30 ngày**: Video lưu tại `storage/videos/` và tự động dọn các file cũ quá **30 ngày** (có thể tùy chỉnh số ngày tại tab *Lưu Trữ & Hướng Dẫn*).
+   - Nếu phiếu bị nhăn/mờ: gõ **4–5 ký tự cuối** của mã đơn vào ô tìm nhanh rồi nhấn `Enter` (hoặc bấm `F4` chuyển đơn tiếp theo, `F3` chụp ảnh kiện hàng, `F2` kết thúc đơn cuối ca).
+3. **Tính năng Pro thực chiến (Học hỏi từ PackingProof, Pack Cam, Ecombox & Ship Xanh)**:
+   - **🛡️ Đóng dấu Watermark bằng chứng (`FFmpeg`)**: Khi xuất clip `.mp4`, tự đóng dấu khung đen mờ góc trên gồm `[BẰNG CHỨNG ĐÓNG HÀNG / KHUI HÀNG HOÀN] Tên Shop | Mã vận đơn | Mã đơn | Thời gian quay | Nhân viên | Tổng SL` + đồng hồ chạy giây chống chối cãi khi khiếu nại sàn.
+   - **⛔ Chặn đơn khách hủy sau khi in phiếu & ⚠️ Chống đóng trùng 2 lần**: Phát còi cảnh báo lỗi + đọc giọng nói Tiếng Việt và khóa màn hình xác nhận nếu quét nhầm đơn đã đóng rồi hoặc đơn đã hủy trên sàn.
+   - **↩️ Chế độ kép `Đóng hàng đi` / `Khui hàng hoàn`**: Quay đối soát cả lúc đóng gửi đi lẫn lúc bóc hàng hoàn về trên cùng 1 mã vận đơn.
+   - **📸 Tự động chụp ảnh đối soát kiện hàng (`.jpg`)** mỗi khi xong đơn + **🖨 Thẻ QR Không Chạm** (`PACKSTATION:FINISH` & `PACKSTATION:SNAPSHOT` in dán góc bàn để giơ kết thúc đơn mà không cần chạm bàn phím/chuột) + **📊 Thống kê tốc độ & hiệu suất nhân viên trực ca**.
+4. **Khi khách khiếu nại / cần tìm video**: Sang tab **Tra Cứu Video** -> gõ mã đơn hoặc mã vận đơn -> Video tự động **tua thẳng đến đúng giây bắt đầu đóng đơn đó**, hiển thị kèm ảnh chụp kiện `.jpg` và nút **`✂️ Xuất Clip Đơn Này (.mp4)`** có Watermark!
+5. **Lưu trữ 30 ngày**: Video lưu tại `storage/videos/` và tự động dọn các file cũ quá **30 ngày** (có thể tùy chỉnh số ngày tại tab *Lưu Trữ & Hướng Dẫn*).

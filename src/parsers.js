@@ -31,10 +31,10 @@ const HEADER_ALIASES = {
     'soluong', 'quantity', 'qty', 'sl', 'soluongsanpham'
   ],
   sku: [
-    'skuphanloai', 'skusanpham', 'sellersku', 'sku', 'mahang', 'masanpham', 'itemcode', 'barcode'
+    'skuphanloaihang', 'skuphanloai', 'variationsku', 'sellersku', 'skusanpham', 'sku', 'mahang', 'masanpham', 'itemcode', 'barcode'
   ],
   parent_sku: [
-    'skusanpham', 'parentsku', 'manhomhang'
+    'skusanpham', 'parentsku', 'modelsku', 'manhomhang'
   ],
   carrier: [
     'donvivanchuyen', 'nhavanchuyen', 'shippingprovider', 'carrier', 'dvvc', 'hinhthucgiaohang'
@@ -47,6 +47,9 @@ const HEADER_ALIASES = {
   ],
   order_status: [
     'trangthaidonhang', 'orderstatus', 'trangthai'
+  ],
+  buyer_note: [
+    'nhanxettunguoimua', 'luuytunguoimua', 'ghichu', 'ghichudonhang', 'ghichukhachhang', 'buyermessage', 'buyernote', 'sellernote', 'loinhan'
   ]
 };
 
@@ -165,16 +168,21 @@ function parseExcelOrders(buffer, customMapping = null) {
     // Skip TikTok Shop description sub-header row (where Order ID column contains helper explanation text)
     if (orderCode.length > 40 || normHeader(orderCode).includes('platformunique')) continue;
 
-    // Skip cancelled orders if status column says "Đã hủy" / "Cancelled"
+    // Flag cancelled orders instead of silently dropping them so scanning a printed cancelled label triggers an alarm!
+    let isCancelled = false;
     if (mapping.order_status) {
       const st = normHeader(row[mapping.order_status]);
-      if (st === 'dahuy' || st === 'cancelled' || st === 'canceled') continue;
+      if (st === 'dahuy' || st === 'cancelled' || st === 'canceled' || st.includes('dahuy') || st.includes('yeucauhuy')) {
+        isCancelled = true;
+      }
     }
 
     if (!orderCode && !trackingCode) continue;
     if (!orderCode) orderCode = trackingCode;
 
     const key = orderCode.toUpperCase();
+    const rowBuyerNote = mapping.buyer_note ? String(row[mapping.buyer_note] || '').trim() : '';
+
     if (!ordersMap.has(key)) {
       let orderDateStr = '';
       if (mapping.order_date && row[mapping.order_date]) {
@@ -187,10 +195,15 @@ function parseExcelOrders(buffer, customMapping = null) {
         carrier: mapping.carrier ? String(row[mapping.carrier] || '').trim() : '',
         customer_name: mapping.customer_name ? String(row[mapping.customer_name] || '').trim() : '',
         order_date: orderDateStr,
+        buyer_note: rowBuyerNote,
+        is_cancelled: isCancelled,
         items: []
       });
-    } else if (trackingCode && !ordersMap.get(key).tracking_code) {
-      ordersMap.get(key).tracking_code = trackingCode;
+    } else {
+      const existingOrd = ordersMap.get(key);
+      if (trackingCode && !existingOrd.tracking_code) existingOrd.tracking_code = trackingCode;
+      if (rowBuyerNote && !existingOrd.buyer_note) existingOrd.buyer_note = rowBuyerNote;
+      if (isCancelled) existingOrd.is_cancelled = true;
     }
 
     const orderObj = ordersMap.get(key);

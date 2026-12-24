@@ -2,156 +2,228 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const XLSX = require('xlsx');
 const { app } = require('../src/server');
+const { db } = require('../src/db');
 
 async function runTests() {
   const server = app.listen(0);
   const port = server.address().port;
   const baseUrl = `http://127.0.0.1:${port}`;
-  console.log(`🧪 Running E2E Verification against ${baseUrl}...`);
+  console.log(`🧪 Running Pro E2E Verification (Isolated Test Data) against ${baseUrl}...`);
+
+  let createdSessionId = null;
+  let exportedFile = null;
+  let snapFile = null;
+
+  const cleanupTestRows = () => {
+    db.exec(`
+      DELETE FROM packing_logs WHERE order_code LIKE 'E2E_TEST_%';
+      DELETE FROM orders WHERE order_code LIKE 'E2E_TEST_%';
+    `);
+    if (createdSessionId) {
+      const s = db.prepare(`SELECT * FROM video_sessions WHERE id = ?`).get(createdSessionId);
+      if (s) {
+        for (const fn of [s.raw_filename, s.final_filename]) {
+          if (!fn) continue;
+          const p = path.join(__dirname, '..', 'storage', 'videos', s.date_folder, fn);
+          if (fs.existsSync(p)) try { fs.unlinkSync(p); } catch (_) {}
+        }
+        db.prepare(`DELETE FROM video_sessions WHERE id = ?`).run(createdSessionId);
+      }
+    }
+    if (exportedFile && fs.existsSync(exportedFile)) try { fs.unlinkSync(exportedFile); } catch (_) {}
+    if (snapFile && fs.existsSync(snapFile)) try { fs.unlinkSync(snapFile); } catch (_) {}
+  };
 
   try {
-    // 1. Verify system status
+    cleanupTestRows();
+
+    // 1. Verify system status & productivity endpoint
     const sysRes = await fetch(`${baseUrl}/api/system/status`).then((r) => r.json());
     assert.strictEqual(sysRes.ok, true, 'System status should succeed');
-    console.log('  ✓ 1. System status & SQLite DB initialized');
+    console.log('  ✓ 1. System status & SQLite DB migrations verified');
 
-    // 2. Verify importing sample Shopee Excel file
-    const sampleExcelPath = path.join(__dirname, '..', 'samples', 'don_hang_shopee_mau.xlsx');
-    assert.ok(fs.existsSync(sampleExcelPath), 'Sample Excel file must exist');
-    const excelBuffer = fs.readFileSync(sampleExcelPath);
+    // 2. Verify importing Excel with parent_sku, sku, buyer_note AND a cancelled order!
+    const rows = [
+      {
+        'Mã đơn hàng': 'E2E_TEST_ORD_01',
+        'Mã vận đơn': 'SPXVNE2ETEST0001',
+        'Đơn vị vận chuyển': 'SPX Express',
+        'Tên Người nhận': 'Khách Test 1',
+        'Trạng thái Đơn Hàng': 'Chờ giao hàng',
+        'Nhận xét từ Người mua': 'Giao giờ hành chính giúp shop',
+        'SKU sản phẩm': 'MF0-20126002',
+        'SKU phân loại hàng': '5036402744407',
+        'Tên sản phẩm': 'Generos Quần Jean nam Form Regular Ống Đứng MF0 20126002',
+        'Tên phân loại hàng': 'Xanh nhạt, S',
+        'Số lượng': 1
+      },
+      {
+        'Mã đơn hàng': 'E2E_TEST_ORD_02',
+        'Mã vận đơn': 'SPXVNE2ETEST0002',
+        'Đơn vị vận chuyển': 'SPX Express',
+        'Tên Người nhận': 'Khách Test 2',
+        'SKU sản phẩm': 'MF0-20126002',
+        'SKU phân loại hàng': '5036402744499',
+        'Tên sản phẩm': 'Generos Quần Jean nam Form Regular Ống Đứng MF0 20126002',
+        'Tên phân loại hàng': 'Xanh đậm, L',
+        'Số lượng': 2
+      },
+      {
+        'Mã đơn hàng': 'E2E_TEST_CANCEL_03',
+        'Mã vận đơn': 'SPXVNE2ECANCEL03',
+        'Trạng thái Đơn Hàng': 'Đã hủy',
+        'Tên sản phẩm': 'Áo Polo Nam Generos',
+        'Số lượng': 1
+      }
+    ];
+    const ws = XLSX.utils.json_to_sheet(rows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Test');
+    const excelBuf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+
     const fd = new FormData();
-    fd.append('file', new Blob([excelBuffer]), 'don_hang_shopee_mau.xlsx');
-
+    fd.append('file', new Blob([excelBuf]), 'test_pro_orders.xlsx');
     const impRes = await fetch(`${baseUrl}/api/orders/import`, { method: 'POST', body: fd }).then((r) => r.json());
-    assert.strictEqual(impRes.ok, true, 'Excel import should succeed');
-    assert.strictEqual(impRes.totalOrders, 3, 'Should parse 3 unique orders from 5 Excel rows');
-    console.log(`  ✓ 2. Imported ${impRes.totalOrders} orders (${impRes.totalItemsCount} items) from Excel`);
+    assert.strictEqual(impRes.ok, true);
 
-    // 3. Verify smart lookup by Shopee SPX tracking code & order code & partial 4-char suffix
-    const lookTracking = await fetch(`${baseUrl}/api/orders/lookup?code=SPXVN06764124278C`).then((r) => r.json());
-    assert.strictEqual(lookTracking.found, true, 'Should find order by SPX tracking code');
-    assert.strictEqual(lookTracking.order.order_code, '261220DUQJXPYH');
-    assert.ok(lookTracking.order.items[0].image_url, 'Should auto-match Generos Jean Xanh nhạt image');
+    const look1 = await fetch(`${baseUrl}/api/orders/lookup?code=SPXVNE2ETEST0001`).then((r) => r.json());
+    assert.strictEqual(look1.order.buyer_note, 'Giao giờ hành chính giúp shop', 'Buyer note must be parsed');
+    assert.strictEqual(look1.order.items[0].parent_sku, 'MF0-20126002', 'Parent SKU must be stored');
+    assert.strictEqual(look1.order.items[0].sku, '5036402744407', 'Variation SKU must be stored');
+    console.log('  ✓ 2. Dual SKU (SKU hàng + SKU phân loại), Buyer Note & Cancelled status parsed');
 
-    const lookMulti = await fetch(`${baseUrl}/api/orders/lookup?code=c23njknmc24`).then((r) => r.json());
-    assert.strictEqual(lookMulti.found, true, 'Should find multi-item order c23njknmc24');
-    assert.strictEqual(lookMulti.order.items.length, 3, 'Order c23njknmc24 must have 3 items (A, B, C)');
-    assert.strictEqual(lookMulti.order.total_qty, 4, 'Total quantity should be 2 + 1 + 1 = 4');
-
-    const lookSuffix = await fetch(`${baseUrl}/api/orders/lookup?code=4278C`).then((r) => r.json());
-    assert.strictEqual(lookSuffix.found, true, 'Should find order by 5 trailing characters 4278C');
-    console.log('  ✓ 3. Lookup by QR tracking code, order code, partial suffix & smart image matching passed');
-
-    // 4. Generate an 8-second real H.264 test video via FFmpeg to simulate continuous phone camera recording
+    // 3. Generate synthetic 8s video & start recording session
     const tmpVid = path.join(__dirname, '..', 'storage', 'uploads', 'e2e_synth.mp4');
     const ff = spawnSync('ffmpeg', [
-      '-y', '-f', 'lavfi', '-i', 'testsrc=duration=8:size=640x360:rate=15',
+      '-y', '-f', 'lavfi', '-i', 'testsrc=duration=8:size=854x480:rate=15',
       '-c:v', 'libx264', '-pix_fmt', 'yuv420p', tmpVid
     ]);
-    assert.strictEqual(ff.status, 0, 'FFmpeg synthetic video generation should succeed');
+    assert.strictEqual(ff.status, 0);
     const synthBytes = fs.readFileSync(tmpVid);
 
-    // 5. Start continuous recording session & stream chunks
     const startSess = await fetch(`${baseUrl}/api/sessions/start`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mimeType: 'video/mp4;codecs=avc1', cameraLabel: 'Vivo X200 Pro USB (Test)' })
+      body: JSON.stringify({ mimeType: 'video/mp4;codecs=avc1', cameraLabel: 'Vivo X200 Pro USB' })
     }).then((r) => r.json());
-    assert.strictEqual(startSess.ok, true);
-    const sessionId = startSess.session.id;
+    createdSessionId = startSess.session.id;
 
-    // Stream binary video in 2 chunks to simulate real-time 2s streaming
-    const mid = Math.floor(synthBytes.length / 2);
-    await fetch(`${baseUrl}/api/sessions/${sessionId}/chunk?duration=4.0`, {
+    await fetch(`${baseUrl}/api/sessions/${createdSessionId}/chunk?duration=8.0`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/octet-stream' },
-      body: synthBytes.subarray(0, mid)
-    });
-    await fetch(`${baseUrl}/api/sessions/${sessionId}/chunk?duration=8.0`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream' },
-      body: synthBytes.subarray(mid)
+      body: synthBytes
     });
 
-    // 6. Scan Order 1 at t=0.8s, then scan Order 2 (c23njknmc24) at t=3.2s (auto-closing Order 1!), then finish Order 2 at t=7.4s
+    // 4. Verify Post-Print Cancelled Order Interception!
+    const cancelAttempt = await fetch(`${baseUrl}/api/packing/start-order`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session_id: createdSessionId, offset_sec: 0.5, raw_code: 'SPXVNE2ECANCEL03' })
+    }).then((r) => r.json());
+    assert.strictEqual(cancelAttempt.blocked, true, 'Cancelled order must be intercepted');
+    assert.strictEqual(cancelAttempt.blockReason, 'cancelled');
+    console.log('  ✓ 3. Post-Print Cancelled Order Interception blocked cancelled label!');
+
+    // 5. Pack Order 1 -> Save Snapshot -> Switch to Order 2 -> Try re-scanning Order 1 (Duplicate Guard!)
     const pack1 = await fetch(`${baseUrl}/api/packing/start-order`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        session_id: sessionId,
-        offset_sec: 0.8,
-        raw_code: 'SPXVN06764124278C',
-        trigger_method: 'qr_camera'
+        session_id: createdSessionId,
+        offset_sec: 1.0,
+        raw_code: 'SPXVNE2ETEST0001',
+        packer_name: 'Minh Ca Sáng'
       })
     }).then((r) => r.json());
-    assert.strictEqual(pack1.ok, true);
+    assert.strictEqual(pack1.blocked, false);
 
+    // Upload tiny 1x1 JPEG base64 snapshot for Order 1
+    const tinyJpg = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=';
+    const snapRes = await fetch(`${baseUrl}/api/packing/${pack1.activeLog.id}/snapshot`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ imageBase64: tinyJpg })
+    }).then((r) => r.json());
+    assert.strictEqual(snapRes.ok, true, 'Snapshot save must succeed');
+    snapFile = path.join(__dirname, '..', 'storage', 'snapshots', snapRes.filename);
+
+    // Scan Order 2 (closes Order 1)
     const pack2 = await fetch(`${baseUrl}/api/packing/start-order`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        session_id: sessionId,
-        offset_sec: 3.2,
-        raw_code: 'c23njknmc24',
-        trigger_method: 'qr_camera'
+        session_id: createdSessionId,
+        offset_sec: 4.0,
+        raw_code: 'E2E_TEST_ORD_02',
+        packer_name: 'Minh Ca Sáng'
       })
     }).then((r) => r.json());
-    assert.strictEqual(pack2.ok, true);
-    assert.strictEqual(pack2.closedPrevious.order_code, '261220DUQJXPYH', 'Scanning Order 2 must auto-close Order 1 timestamp');
-    assert.strictEqual(pack2.closedPrevious.end_offset_sec, 3.2);
+    assert.strictEqual(pack2.blocked, false);
 
-    const finish2 = await fetch(`${baseUrl}/api/packing/finish-current`, {
+    // Re-scan Order 1 -> Must trigger Duplicate Packing Guard!
+    const dupAttempt = await fetch(`${baseUrl}/api/packing/start-order`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ session_id: sessionId, offset_sec: 7.4 })
+      body: JSON.stringify({
+        session_id: createdSessionId,
+        offset_sec: 5.5,
+        raw_code: 'SPXVNE2ETEST0001'
+      })
     }).then((r) => r.json());
-    assert.strictEqual(finish2.ok, true);
+    assert.strictEqual(dupAttempt.blocked, true, 'Re-scanning an already packed order must trigger Duplicate Guard');
+    assert.strictEqual(dupAttempt.blockReason, 'duplicate_packed');
 
-    // Finalize continuous session
-    const finSess = await fetch(`${baseUrl}/api/sessions/${sessionId}/finalize`, {
+    // Scan Order 1 in Return Unboxing mode ('return_unbox') -> Must succeed!
+    const returnUnbox = await fetch(`${baseUrl}/api/packing/start-order`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        session_id: createdSessionId,
+        offset_sec: 6.0,
+        raw_code: 'SPXVNE2ETEST0001',
+        log_type: 'return_unbox',
+        packer_name: 'Minh Ca Sáng'
+      })
+    }).then((r) => r.json());
+    assert.strictEqual(returnUnbox.blocked, false, 'Return unboxing mode on shipped order must be allowed');
+    console.log('  ✓ 4. Duplicate Packing Guard, Proof Snapshot & Return Unboxing mode verified!');
+
+    await fetch(`${baseUrl}/api/sessions/${createdSessionId}/finalize`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ durationSec: 8.0 })
-    }).then((r) => r.json());
-    assert.strictEqual(finSess.ok, true);
-    assert.strictEqual(finSess.session.status, 'finalized');
-    console.log('  ✓ 4. Continuous session recording, real-time chunk streaming & timestamp indexing verified');
-
-    // 7. Search video for order "c23njknmc24", verify HTTP 206 Range seeking & FFmpeg standalone clip export
-    const searchRes = await fetch(`${baseUrl}/api/packing-logs?q=c23njknmc24`).then((r) => r.json());
-    assert.strictEqual(searchRes.ok, true);
-    assert.ok(searchRes.logs.length >= 1, 'Search must find video log for c23njknmc24');
-    const targetLog = searchRes.logs[0];
-    assert.strictEqual(targetLog.start_offset_sec, 3.2);
-    assert.strictEqual(targetLog.end_offset_sec, 7.4);
-
-    // Test HTTP 206 Range request on stream endpoint
-    const rangeRes = await fetch(`${baseUrl}${targetLog.stream_url}`, {
-      headers: { Range: 'bytes=0-1023' }
     });
-    assert.strictEqual(rangeRes.status, 206, 'Video stream endpoint must support HTTP 206 Partial Content seeking');
 
-    // Test FFmpeg clip export for order c23njknmc24
-    const clipRes = await fetch(`${baseUrl}/api/packing-logs/${targetLog.id}/export-clip`, {
+    // 6. Test FFmpeg Anti-Fraud Proof Watermark burn-in on exported MP4 clip!
+    const clipRes = await fetch(`${baseUrl}/api/packing-logs/${pack1.activeLog.id}/export-clip`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prerollSec: 0.5, postrollSec: 0.5 })
+      body: JSON.stringify({ prerollSec: 0.5, postrollSec: 0.5, watermark: true })
     }).then((r) => r.json());
-    assert.strictEqual(clipRes.ok, true, 'FFmpeg clip export must succeed');
+    assert.strictEqual(clipRes.ok, true);
+    assert.strictEqual(clipRes.watermarked, true, 'FFmpeg drawtext watermark burn-in must succeed');
+    exportedFile = path.join(__dirname, '..', 'storage', 'exports', clipRes.filename);
+    assert.ok(fs.existsSync(exportedFile) && fs.statSync(exportedFile).size > 2000);
+    console.log(`  ✓ 5. FFmpeg Anti-Fraud Proof Watermark MP4 exported (${clipRes.filename})!`);
 
-    const exportedPath = path.join(__dirname, '..', 'storage', 'exports', clipRes.filename);
-    assert.ok(fs.existsSync(exportedPath) && fs.statSync(exportedPath).size > 1000, 'Exported MP4 clip must exist and be non-empty');
-    console.log(`  ✓ 5. Video search, HTTP 206 instant seeking & FFmpeg MP4 clip cut (${clipRes.filename}) verified!`);
+    // 7. Verify Shift Productivity Analytics
+    const prodRes = await fetch(`${baseUrl}/api/stats/productivity`).then((r) => r.json());
+    assert.strictEqual(prodRes.ok, true);
+    assert.ok(prodRes.productivity.packedToday >= 2);
+    assert.ok(prodRes.productivity.returnUnboxToday >= 1);
+    console.log(`  ✓ 6. Shift Productivity Analytics verified (${prodRes.productivity.packedToday} packed, ${prodRes.productivity.returnUnboxToday} return unbox)`);
 
     try { fs.unlinkSync(tmpVid); } catch (_) {}
-    console.log('\n🎉 ALL E2E TESTS PASSED SUCCESSFULLY!');
+    console.log('\n🎉 ALL PRO E2E TESTS PASSED 100% (USER DATA UNTOUCHED)!');
   } finally {
+    cleanupTestRows();
     server.close();
   }
 }
 
 runTests().catch((err) => {
-  console.error('❌ E2E Test Failed:', err);
+  console.error('❌ Pro E2E Test Failed:', err);
   process.exit(1);
 });

@@ -5,6 +5,39 @@ const { db, DATA_DIR, getSettings } = require('./db');
 
 const VIDEOS_DIR = path.join(DATA_DIR, 'videos');
 const EXPORTS_DIR = path.join(DATA_DIR, 'exports');
+const SNAPSHOTS_DIR = path.join(DATA_DIR, 'snapshots');
+
+/**
+ * Find cross-platform system font file for FFmpeg drawtext proof watermark (Windows, macOS, Linux)
+ */
+function findSystemFontPath() {
+  const candidates = [
+    // macOS
+    '/System/Library/Fonts/Supplemental/Arial Bold.ttf',
+    '/System/Library/Fonts/Supplemental/Arial.ttf',
+    '/Library/Fonts/Arial.ttf',
+    '/System/Library/Fonts/Helvetica.ttc',
+    // Windows
+    'C:/Windows/Fonts/arialbd.ttf',
+    'C:/Windows/Fonts/arial.ttf',
+    'C:/Windows/Fonts/segoeuib.ttf',
+    'C:/Windows/Fonts/segoeui.ttf',
+    // Linux
+    '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',
+    '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'
+  ];
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return p;
+  }
+  return null;
+}
+
+function escapeFfmpegFilterPath(p) {
+  return String(p)
+    .replace(/\\/g, '/')
+    .replace(/:/g, '\\:')
+    .replace(/'/g, "\\'");
+}
 
 /**
  * Resolve absolute path to a session's best available video file (finalized MP4/WebM or live raw file)
@@ -138,6 +171,9 @@ async function exportOrderClip(packingLogId, options = {}) {
   const settings = getSettings();
   const preroll = options.prerollSec !== undefined ? Number(options.prerollSec) : (Number(settings.preroll_sec) || 2);
   const postroll = options.postrollSec !== undefined ? Number(options.postrollSec) : (Number(settings.postroll_sec) || 2);
+  const useWatermark = options.watermark !== undefined
+    ? Boolean(options.watermark)
+    : (settings.watermark_enabled !== 'false');
 
   const startSec = Math.max(0, (Number(log.start_offset_sec) || 0) - preroll);
   let rawEndSec = log.end_offset_sec !== null && log.end_offset_sec !== undefined
@@ -154,52 +190,102 @@ async function exportOrderClip(packingLogId, options = {}) {
   const safeOrder = (log.order_code && log.order_code !== log.tracking_code)
     ? `_${log.order_code.replace(/[^a-zA-Z0-9_-]/g, '_')}`
     : '';
-  const outFilename = `${safeCode}${safeOrder}_clip${log.id}.mp4`;
+  const typePrefix = log.log_type === 'return_unbox' ? 'HOAN_' : '';
+  const wmSuffix = useWatermark ? '_PROOF' : '';
+  const outFilename = `${typePrefix}${safeCode}${safeOrder}_clip${log.id}${wmSuffix}.mp4`;
   const outPath = path.join(EXPORTS_DIR, outFilename);
 
   const isSourceH264 = /mp4|h264|avc1/i.test(log.mime_type || '') || videoPath.endsWith('.mp4');
+  let watermarkApplied = false;
+  let tempTextPath = null;
 
-  if (isSourceH264) {
-    // Try ultra-fast stream copy first (< 0.5 sec), fallback to fast libx264 re-encode for frame-exact cut if needed
-    try {
-      await runFfmpeg([
-        '-y',
-        '-ss', startSec.toFixed(2),
-        '-i', videoPath,
-        '-t', clipDuration.toFixed(2),
-        '-c:v', 'copy',
-        '-c:a', 'aac',
-        '-movflags', '+faststart',
-        outPath
-      ]);
-    } catch (_) {
-      await runFfmpeg([
-        '-y',
-        '-ss', startSec.toFixed(2),
-        '-i', videoPath,
-        '-t', clipDuration.toFixed(2),
-        '-c:v', 'libx264',
-        '-preset', 'veryfast',
-        '-crf', '24',
-        '-pix_fmt', 'yuv420p',
-        '-movflags', '+faststart',
-        outPath
-      ]);
+  try {
+    const fontPath = useWatermark ? findSystemFontPath() : null;
+    if (useWatermark && fontPath) {
+      // Build 2-line anti-fraud proof banner text in UTF-8 temp file (avoids FFmpeg filter escaping issues)
+      const orderRow = log.order_id ? db.prepare(`SELECT total_qty FROM orders WHERE id = ?`).get(log.order_id) : null;
+      const modeTag = log.log_type === 'return_unbox' ? 'BẰNG CHỨNG KHUI HÀNG HOÀN' : 'BẰNG CHỨNG ĐÓNG HÀNG';
+      const shopTag = (settings.shop_name || '').trim() ? `${settings.shop_name.trim()} | ` : '';
+      const line1 = `[${modeTag}] ${shopTag}MVĐ: ${log.tracking_code || 'N/A'} | Đơn: ${log.order_code}`;
+      const line2 = `Thời gian: ${log.started_at}${log.packer_name ? ` | NV: ${log.packer_name}` : ''}${orderRow?.total_qty ? ` | Tổng SL: ${orderRow.total_qty} món` : ''}`;
+
+      tempTextPath = path.join(DATA_DIR, 'uploads', `wm_${log.id}_${Date.now()}.txt`);
+      fs.writeFileSync(tempTextPath, `${line1}\n${line2}`, 'utf8');
+
+      const escFont = escapeFfmpegFilterPath(fontPath);
+      const escText = escapeFfmpegFilterPath(tempTextPath);
+      const vfFilter = [
+        `drawbox=x=0:y=0:w=iw:h=64:color=black@0.68:t=fill`,
+        `drawtext=fontfile='${escFont}':textfile='${escText}':x=14:y=10:fontsize=16:fontcolor=white:line_spacing=6`,
+        `drawtext=fontfile='${escFont}':text='%{pts\\:hms}':x=w-tw-16:y=12:fontsize=18:fontcolor=yellow`
+      ].join(',');
+
+      try {
+        await runFfmpeg([
+          '-y',
+          '-ss', startSec.toFixed(2),
+          '-i', videoPath,
+          '-t', clipDuration.toFixed(2),
+          '-vf', vfFilter,
+          '-c:v', 'libx264',
+          '-preset', 'veryfast',
+          '-crf', '24',
+          '-pix_fmt', 'yuv420p',
+          '-movflags', '+faststart',
+          outPath
+        ]);
+        watermarkApplied = true;
+      } catch (wmErr) {
+        console.warn('[videoService] Watermark encode fallback to clean cut:', wmErr.message);
+      }
     }
-  } else {
-    // Source is VP8/VP9 WebM -> transcode only this short 30-60s clip to universal H.264 MP4 (takes ~1-2s on Apple Silicon / modern CPU)
-    await runFfmpeg([
-      '-y',
-      '-ss', startSec.toFixed(2),
-      '-i', videoPath,
-      '-t', clipDuration.toFixed(2),
-      '-c:v', 'libx264',
-      '-preset', 'veryfast',
-      '-crf', '24',
-      '-pix_fmt', 'yuv420p',
-      '-movflags', '+faststart',
-      outPath
-    ]);
+
+    if (!watermarkApplied) {
+      if (isSourceH264) {
+        try {
+          await runFfmpeg([
+            '-y',
+            '-ss', startSec.toFixed(2),
+            '-i', videoPath,
+            '-t', clipDuration.toFixed(2),
+            '-c:v', 'copy',
+            '-c:a', 'aac',
+            '-movflags', '+faststart',
+            outPath
+          ]);
+        } catch (_) {
+          await runFfmpeg([
+            '-y',
+            '-ss', startSec.toFixed(2),
+            '-i', videoPath,
+            '-t', clipDuration.toFixed(2),
+            '-c:v', 'libx264',
+            '-preset', 'veryfast',
+            '-crf', '24',
+            '-pix_fmt', 'yuv420p',
+            '-movflags', '+faststart',
+            outPath
+          ]);
+        }
+      } else {
+        await runFfmpeg([
+          '-y',
+          '-ss', startSec.toFixed(2),
+          '-i', videoPath,
+          '-t', clipDuration.toFixed(2),
+          '-c:v', 'libx264',
+          '-preset', 'veryfast',
+          '-crf', '24',
+          '-pix_fmt', 'yuv420p',
+          '-movflags', '+faststart',
+          outPath
+        ]);
+      }
+    }
+  } finally {
+    if (tempTextPath && fs.existsSync(tempTextPath)) {
+      try { fs.unlinkSync(tempTextPath); } catch (_) {}
+    }
   }
 
   db.prepare(`UPDATE packing_logs SET exported_clip = ? WHERE id = ?`).run(outFilename, packingLogId);
@@ -209,7 +295,8 @@ async function exportOrderClip(packingLogId, options = {}) {
     downloadUrl: `/media/exports/${outFilename}`,
     startSec,
     endSec,
-    durationSec: clipDuration
+    durationSec: clipDuration,
+    watermarked: watermarkApplied
   };
 }
 
@@ -311,6 +398,7 @@ function cleanupExpiredVideos(customRetentionDays = null) {
 module.exports = {
   VIDEOS_DIR,
   EXPORTS_DIR,
+  SNAPSHOTS_DIR,
   resolveSessionVideoPath,
   finalizeVideoSession,
   exportOrderClip,

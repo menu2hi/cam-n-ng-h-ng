@@ -48,6 +48,48 @@
   <!-- TAB 1: BÀN ĐÓNG HÀNG (PACKING STATION)                                -->
   <!-- ===================================================================== -->
   <main class="tab-panel active" id="tab-station">
+    <!-- PRO SHIFT TOOLBAR: MODE SWITCHER + PACKER NAME + LIVE PRODUCTIVITY + HANDS-FREE QR -->
+    <div class="pro-shift-bar">
+      <div class="mode-switch-group" title="Chuyển giữa Đóng hàng gửi đi và Khui kiểm hàng hoàn về">
+        <button type="button" class="mode-pill active" id="btnModePacking" data-mode="packing">
+          📦 Đóng hàng đi
+        </button>
+        <button type="button" class="mode-pill return-mode" id="btnModeReturn" data-mode="return_unbox">
+          ↩️ Khui hàng hoàn
+        </button>
+      </div>
+
+      <div class="packer-inline-box">
+        <span>👤 NV trực ca:</span>
+        <input type="text" id="inpActivePacker" class="input-packer" value="NV Ca 1" placeholder="Tên NV..." />
+      </div>
+
+      <div class="shift-kpi-strip">
+        <div class="kpi-chip">
+          <span>✅ Đã đóng hôm nay:</span>
+          <strong id="kpiPackedToday">0</strong>
+        </div>
+        <div class="kpi-chip">
+          <span>↩️ Khui hoàn:</span>
+          <strong id="kpiReturnToday">0</strong>
+        </div>
+        <div class="kpi-chip">
+          <span>⚡ Tốc độ TB:</span>
+          <strong id="kpiAvgSpeed">--</strong>
+        </div>
+      </div>
+
+      <div class="flex-row gap-8 ml-auto">
+        <label class="checkbox-inline text-sm" title="Tự động đọc giọng nói Tiếng Việt tổng số món, ghi chú khách hàng và cảnh báo trùng/hủy">
+          <input type="checkbox" id="chkVoiceTts" checked />
+          <span>🔊 Đọc giọng nói</span>
+        </label>
+        <button type="button" class="btn btn-secondary btn-sm" id="btnOpenActionQrModal" title="In thẻ QR dán góc bàn để giơ kết thúc đơn hoặc chụp ảnh mà không cần chạm chuột/bàn phím">
+          🖨 Thẻ QR Không Chạm
+        </button>
+      </div>
+    </div>
+
     <div class="station-grid">
       <!-- LEFT COLUMN: CAMERA + CONTINUOUS RECORDER + ORDER QUEUE -->
       <section class="station-left">
@@ -191,11 +233,18 @@
                   <div class="total-qty-label">TỔNG SỐ MÓN</div>
                   <div class="total-qty-num" id="activeTotalQty">1</div>
                 </div>
-                <button class="btn btn-success btn-finish-order" id="btnFinishCurrentOrder" title="Đóng mốc kết thúc đơn hiện tại (Phím tắt: F2)">
-                  ✅ Xong đơn này (F2)
-                </button>
+                <div class="hero-actions-col">
+                  <button class="btn btn-success btn-finish-order" id="btnFinishCurrentOrder" title="Chốt kết thúc & tự chụp ảnh kiện hàng (Phím tắt: F2)">
+                    ✅ Xong đơn này (F2)
+                  </button>
+                  <button class="btn btn-secondary btn-sm full-width" id="btnSnapOrderPhoto" title="Chụp thêm ảnh kiện hàng lưu đối soát (Phím tắt: F3)">
+                    📸 Chụp ảnh kiện (F3)
+                  </button>
+                </div>
               </div>
             </div>
+
+            <div id="buyerNoteBanner" class="alert-banner note hidden"></div>
 
             <div id="adhocOrderNotice" class="alert-banner warn hidden">
               ⚠️ <strong>Đơn ngoài danh sách Excel:</strong> Mã đơn này chưa có trong file Excel đã nạp, nhưng hệ thống <strong>VẪN ĐANG LƯU MỐC VIDEO</strong> bình thường để bạn tìm lại khi cần!
@@ -372,19 +421,24 @@
           <div class="player-controls-bar">
             <label class="checkbox-inline">
               <input type="checkbox" id="chkAutoPauseEnd" checked />
-              <span>Tự dừng khi hết đoạn của đơn này</span>
+              <span>Tự dừng khi hết đoạn đơn</span>
+            </label>
+            <label class="checkbox-inline" title="Đóng dấu Mã vận đơn, Mã đơn, Tên Shop, Nhân viên và Đồng hồ lên góc video MP4 chống chối cãi khi khiếu nại sàn">
+              <input type="checkbox" id="chkExportWatermark" checked />
+              <span>🛡️ Đóng dấu Watermark bằng chứng lên clip (.mp4)</span>
             </label>
             <div class="flex-row gap-10 ml-auto">
-              <label class="text-sm">Lấy sớm trước (giây):
+              <label class="text-sm">Lấy sớm (s):
                 <input type="number" id="inpExportPreroll" class="input-xs" value="2" min="0" max="30" />
               </label>
-              <label class="text-sm">Lấy dư sau (giây):
+              <label class="text-sm">Lấy dư (s):
                 <input type="number" id="inpExportPostroll" class="input-xs" value="2" min="0" max="60" />
               </label>
             </div>
           </div>
 
           <div id="exportResultBanner" class="alert-banner success hidden"></div>
+          <div id="playerSnapshotBar" class="snapshot-proof-bar hidden"></div>
 
           <!-- ORDER ITEMS SNAPSHOT OR SESSION CHAPTERS -->
           <div class="mt-16">
@@ -456,10 +510,29 @@
             </div>
           </div>
 
+          <div class="form-row-2col">
+            <div>
+              <label>Tên Shop đóng dấu lên Watermark Video</label>
+              <input type="text" id="setShopName" class="input" placeholder="VD: GENEROS" value="GENEROS" />
+            </div>
+            <div>
+              <label>Tên Nhân viên mặc định</label>
+              <input type="text" id="setPackerName" class="input" placeholder="VD: NV Ca 1" value="NV Ca 1" />
+            </div>
+          </div>
+
           <div class="form-row">
             <label class="checkbox-inline">
               <input type="checkbox" id="setSoundEnabled" checked />
-              <span>Phát âm thanh "TÍT!" to rõ khi nhận diện được đơn mới</span>
+              <span>Phát âm thanh "TÍT!" khi nhận đơn & còi báo động khi trùng đơn / đơn hủy</span>
+            </label>
+            <label class="checkbox-inline mt-4">
+              <input type="checkbox" id="setWatermarkEnabled" checked />
+              <span>Mặc định đóng dấu Watermark (Mã vận đơn + Ngày giờ + NV) khi xuất clip .mp4</span>
+            </label>
+            <label class="checkbox-inline mt-4">
+              <input type="checkbox" id="setAutoSnapshotEnabled" checked />
+              <span>Tự động chụp lưu 1 ảnh kiện hàng (.jpg) mỗi khi hoàn tất đơn</span>
             </label>
           </div>
 
@@ -468,6 +541,11 @@
             <button type="button" class="btn btn-secondary" id="btnRunCleanupNow">🧹 Dọn video quá hạn ngay</button>
           </div>
         </form>
+
+        <div class="mt-20">
+          <h3>📊 Hiệu suất nhân viên hôm nay</h3>
+          <div id="packerBreakdownList" class="mt-8 text-sm text-muted">Chưa có dữ liệu ca đóng hôm nay.</div>
+        </div>
       </section>
 
       <!-- HARDWARE SETUP GUIDE FOR MAC + VIVO X200 PRO / IPHONE 7 PLUS -->
@@ -551,6 +629,54 @@
           <button type="submit" class="btn btn-primary">💾 Lưu ảnh sản phẩm</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- MODAL: RISK INTERCEPTION (DUPLICATE PACKED / CANCELLED ORDER ALARM) -->
+  <div id="riskAlertModal" class="modal-backdrop hidden">
+    <div class="modal-card risk-modal-card">
+      <div class="risk-icon-giant" id="riskModalIcon">⚠️</div>
+      <h2 id="riskModalTitle">CẢNH BÁO ĐƠN HÀNG!</h2>
+      <p id="riskModalDesc" class="mt-8"></p>
+      <div class="risk-actions mt-20">
+        <button type="button" class="btn btn-secondary btn-lg" id="btnRiskDismiss">
+          🛑 Bỏ qua không đóng (An toàn - Esc)
+        </button>
+        <button type="button" class="btn btn-primary hidden" id="btnRiskWatchPrev">
+          🎬 Xem lại video lần đóng trước
+        </button>
+        <button type="button" class="btn btn-danger-outline" id="btnRiskForceRepack">
+          🔄 Vẫn đóng lại & Ghi video mới
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: PRINTABLE HANDS-FREE ACTION QR CARDS -->
+  <div id="actionQrModal" class="modal-backdrop hidden">
+    <div class="modal-card" style="max-width:660px">
+      <div class="modal-header">
+        <h3>🖨 Thẻ QR Thao Tác Không Chạm (Dán cạnh bàn đóng hàng)</h3>
+        <button class="btn btn-ghost btn-sm" id="btnCloseActionQrModal">✕</button>
+      </div>
+      <p class="text-muted text-sm">
+        In 2 mã QR này ra giấy (hoặc mở trên điện thoại phụ). Khi đóng xong kiện cuối cùng trong xấp đơn, chỉ cần <strong>giơ thẻ QR vào dưới Camera 1 giây</strong> để tự chốt đơn hoặc chụp ảnh mà không cần lại gần máy Mac!
+      </p>
+      <div class="action-qr-grid mt-16" id="actionQrCardsArea">
+        <div class="action-qr-box">
+          <div class="qr-svg-holder" id="qrSvgFinish"></div>
+          <div class="action-qr-title">✅ KẾT THÚC ĐƠN HIỆN TẠI</div>
+          <code>PACKSTATION:FINISH</code>
+        </div>
+        <div class="action-qr-box">
+          <div class="qr-svg-holder" id="qrSvgSnapshot"></div>
+          <div class="action-qr-title">📸 CHỤP ẢNH KIỆN HÀNG</div>
+          <code>PACKSTATION:SNAPSHOT</code>
+        </div>
+      </div>
+      <div class="flex-row gap-8 mt-16 justify-end">
+        <button type="button" class="btn btn-primary" id="btnPrintActionQr">🖨 In thẻ QR ngay</button>
+      </div>
     </div>
   </div>
 

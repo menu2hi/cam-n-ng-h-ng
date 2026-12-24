@@ -1345,3 +1345,208 @@ code { background: #0b1120; padding: 2px 6px; border-radius: 5px; font-size: 12p
 .empty-hint { padding: 24px; text-align: center; color: var(--text-muted); font-size: 13px; }
 .mapping-box { background: var(--bg-input); border: 1px solid var(--primary); border-radius: 10px; padding: 14px; margin-top: 12px; }
 .mapping-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
+
+/* PRO SHIFT TOOLBAR & KPI STRIP */
+.pro-shift-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 10px 16px;
+  margin-bottom: 14px;
+}
+
+.mode-switch-group {
+  display: inline-flex;
+  background: var(--bg-input);
+  padding: 3px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+}
+
+.mode-pill {
+  background: transparent;
+  color: var(--text-muted);
+  border: none;
+  padding: 6px 13px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.mode-pill.active[data-mode="packing"] {
+  background: var(--emerald);
+  color: #022c22;
+}
+
+.mode-pill.active[data-mode="return_unbox"] {
+  background: #a855f7;
+  color: #fff;
+}
+
+.packer-inline-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  padding: 4px 10px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.input-packer {
+  background: transparent;
+  border: none;
+  color: #fff;
+  font-weight: 700;
+  font-size: 13px;
+  width: 96px;
+}
+
+.input-packer:focus {
+  outline: none;
+  border-bottom: 1px solid var(--primary);
+}
+
+.shift-kpi-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.kpi-chip {
+  background: rgba(15, 23, 42, 0.75);
+  border: 1px solid var(--border);
+  padding: 5px 11px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-muted);
+}
+
+.kpi-chip strong {
+  color: #38bdf8;
+  font-size: 13.5px;
+}
+
+.hero-actions-col {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.order-hero-banner.return-theme {
+  background: linear-gradient(135deg, #2e1065 0%, #1e1b4b 100%);
+  border-color: #a855f7;
+}
+
+.alert-banner.note {
+  background: rgba(236, 72, 153, 0.16);
+  border: 2px solid #ec4899;
+  color: #fce7f3;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.badge.purple {
+  background: rgba(168, 85, 247, 0.22);
+  color: #d8b4fe;
+}
+
+.badge.danger {
+  background: var(--danger-bg);
+  color: #fca5a5;
+}
+
+/* RISK INTERCEPTION MODAL */
+.risk-modal-card {
+  max-width: 560px;
+  border: 3px solid var(--danger);
+  background: linear-gradient(180deg, #2a0a12 0%, #1e293b 100%);
+  text-align: center;
+  box-shadow: 0 0 50px rgba(239, 68, 68, 0.5);
+}
+
+.risk-icon-giant {
+  font-size: 58px;
+  margin-bottom: 6px;
+}
+
+.risk-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.btn-danger-outline {
+  background: transparent;
+  border: 1px solid var(--danger);
+  color: #fca5a5;
+}
+
+.btn-danger-outline:hover {
+  background: var(--danger);
+  color: #fff;
+}
+
+/* HANDS-FREE ACTION QR CARDS */
+.action-qr-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+
+.action-qr-box {
+  background: #ffffff;
+  color: #0f172a;
+  border-radius: 12px;
+  padding: 16px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.qr-svg-holder svg {
+  display: block;
+  width: 190px;
+  height: 190px;
+}
+
+.action-qr-title {
+  font-weight: 900;
+  font-size: 14.5px;
+  color: #0f172a;
+}
+
+/* SNAPSHOT BAR IN PLAYER */
+.snapshot-proof-bar {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 14px;
+  margin-top: 12px;
+}
+
+.snapshot-proof-bar img {
+  width: 96px;
+  height: 60px;
+  object-fit: cover;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  cursor: zoom-in;
+}

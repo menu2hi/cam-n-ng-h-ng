@@ -9,6 +9,7 @@ fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.mkdirSync(path.join(DATA_DIR, 'videos'), { recursive: true });
 fs.mkdirSync(path.join(DATA_DIR, 'products'), { recursive: true });
 fs.mkdirSync(path.join(DATA_DIR, 'exports'), { recursive: true });
+fs.mkdirSync(path.join(DATA_DIR, 'snapshots'), { recursive: true });
 fs.mkdirSync(path.join(DATA_DIR, 'uploads'), { recursive: true });
 
 const db = new DatabaseSync(DB_PATH);
@@ -48,8 +49,9 @@ db.exec(`
     order_date TEXT DEFAULT '',
     batch_date TEXT DEFAULT (date('now', 'localtime')),
     source_file TEXT DEFAULT '',
-    status TEXT DEFAULT 'pending', -- pending | packing | packed
+    status TEXT DEFAULT 'pending', -- pending | packing | packed | cancelled
     total_qty INTEGER DEFAULT 0,
+    buyer_note TEXT DEFAULT '',
     notes TEXT DEFAULT '',
     created_at TEXT DEFAULT (datetime('now', 'localtime')),
     updated_at TEXT DEFAULT (datetime('now', 'localtime')),
@@ -104,6 +106,9 @@ db.exec(`
     started_at TEXT NOT NULL,
     ended_at TEXT DEFAULT '',
     trigger_method TEXT DEFAULT 'qr_camera', -- qr_camera | barcode_scanner | manual
+    log_type TEXT DEFAULT 'packing', -- packing | return_unbox
+    packer_name TEXT DEFAULT '',
+    snapshot_filename TEXT DEFAULT '',
     exported_clip TEXT DEFAULT '',
     notes TEXT DEFAULT '',
     created_at TEXT DEFAULT (datetime('now', 'localtime'))
@@ -114,6 +119,19 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_packing_logs_session_id ON packing_logs(session_id);
 `);
 
+// Safe auto-migrations for existing databases
+function ensureColumn(table, column, definition) {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all();
+  if (!cols.some((c) => c.name === column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
+}
+ensureColumn('order_items', 'parent_sku', "TEXT DEFAULT ''");
+ensureColumn('orders', 'buyer_note', "TEXT DEFAULT ''");
+ensureColumn('packing_logs', 'log_type', "TEXT DEFAULT 'packing'");
+ensureColumn('packing_logs', 'packer_name', "TEXT DEFAULT ''");
+ensureColumn('packing_logs', 'snapshot_filename', "TEXT DEFAULT ''");
+
 // Seed default settings
 const defaultSettings = {
   retention_days: '30',
@@ -121,7 +139,12 @@ const defaultSettings = {
   postroll_sec: '2',
   auto_split_minutes: '30',
   video_quality: '720p', // 720p | 1080p
-  sound_enabled: 'true'
+  sound_enabled: 'true',
+  voice_tts_enabled: 'true',
+  watermark_enabled: 'true',
+  auto_snapshot_enabled: 'true',
+  shop_name: 'GENEROS',
+  packer_name: 'NV Ca 1'
 };
 
 const insertSettingStmt = db.prepare(`INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)`);
@@ -355,8 +378,8 @@ function upsertOrdersBatch(parsedOrders, sourceFilename = '', batchDate = null) 
 
   const findExisting = db.prepare(`SELECT id, status FROM orders WHERE UPPER(order_code) = UPPER(?)`);
   const insertOrder = db.prepare(`
-    INSERT INTO orders (order_code, tracking_code, carrier, customer_name, order_date, batch_date, source_file, status, total_qty)
-    VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+    INSERT INTO orders (order_code, tracking_code, carrier, customer_name, order_date, batch_date, source_file, status, total_qty, buyer_note)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const updateOrder = db.prepare(`
     UPDATE orders
@@ -364,6 +387,8 @@ function upsertOrdersBatch(parsedOrders, sourceFilename = '', batchDate = null) 
         carrier = CASE WHEN ? != '' THEN ? ELSE carrier END,
         customer_name = CASE WHEN ? != '' THEN ? ELSE customer_name END,
         order_date = CASE WHEN ? != '' THEN ? ELSE order_date END,
+        buyer_note = CASE WHEN ? != '' THEN ? ELSE buyer_note END,
+        status = CASE WHEN ? = 1 THEN 'cancelled' ELSE status END,
         source_file = ?,
         total_qty = ?,
         updated_at = datetime('now', 'localtime')
@@ -389,6 +414,8 @@ function upsertOrdersBatch(parsedOrders, sourceFilename = '', batchDate = null) 
       const totalQty = items.reduce((sum, it) => sum + (Number(it.quantity) || 1), 0);
 
       const existing = findExisting.get(orderCode);
+      const isCancelled = o.is_cancelled ? 1 : 0;
+      const buyerNote = (o.buyer_note || '').trim();
       let orderId;
       if (existing) {
         orderId = existing.id;
@@ -397,6 +424,8 @@ function upsertOrdersBatch(parsedOrders, sourceFilename = '', batchDate = null) 
           o.carrier || '', o.carrier || '',
           o.customer_name || '', o.customer_name || '',
           o.order_date || '', o.order_date || '',
+          buyerNote, buyerNote,
+          isCancelled,
           sourceFilename,
           totalQty,
           orderId
@@ -412,7 +441,9 @@ function upsertOrdersBatch(parsedOrders, sourceFilename = '', batchDate = null) 
           o.order_date || '',
           effectiveBatchDate,
           sourceFilename,
-          totalQty
+          isCancelled ? 'cancelled' : 'pending',
+          totalQty,
+          buyerNote
         );
         orderId = Number(info.lastInsertRowid);
         insertedCount++;
@@ -439,6 +470,69 @@ function upsertOrdersBatch(parsedOrders, sourceFilename = '', batchDate = null) 
   return { insertedCount, updatedCount, totalOrders: insertedCount + updatedCount, totalItemsCount };
 }
 
+/**
+ * Compute daily & shift packing productivity analytics
+ */
+function getShiftProductivityStats(targetDate = null) {
+  const pad = (n) => String(n).padStart(2, '0');
+  const now = new Date();
+  const today = targetDate || `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+
+  const logsToday = db.prepare(`
+    SELECT
+      COUNT(DISTINCT CASE WHEN COALESCE(log_type, 'packing') = 'packing' THEN order_code END) as packed_orders_today,
+      COUNT(CASE WHEN log_type = 'return_unbox' THEN 1 END) as return_unbox_today,
+      AVG(
+        CASE
+          WHEN end_offset_sec IS NOT NULL
+               AND (end_offset_sec - start_offset_sec) BETWEEN 2 AND 600
+          THEN (end_offset_sec - start_offset_sec)
+        END
+      ) as avg_duration_sec
+    FROM packing_logs
+    WHERE substr(started_at, 1, 10) = ?
+  `).get(today);
+
+  const orderTotals = db.prepare(`
+    SELECT
+      SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) as pending_count,
+      SUM(CASE WHEN status = 'packed' THEN 1 ELSE 0 END) as packed_total,
+      SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END) as cancelled_count
+    FROM orders
+  `).get();
+
+  const byPacker = db.prepare(`
+    SELECT
+      CASE WHEN TRIM(COALESCE(packer_name, '')) = '' THEN 'Mặc định' ELSE packer_name END as packer,
+      COUNT(*) as clips_count,
+      ROUND(AVG(
+        CASE
+          WHEN end_offset_sec IS NOT NULL AND (end_offset_sec - start_offset_sec) BETWEEN 2 AND 600
+          THEN (end_offset_sec - start_offset_sec)
+        END
+      ), 1) as avg_sec
+    FROM packing_logs
+    WHERE substr(started_at, 1, 10) = ?
+    GROUP BY packer
+    ORDER BY clips_count DESC
+  `).all(today);
+
+  const avgSec = logsToday.avg_duration_sec ? Math.round(logsToday.avg_duration_sec) : 0;
+  const estPerHour = avgSec > 0 ? Math.round(3600 / avgSec) : 0;
+
+  return {
+    date: today,
+    packedToday: logsToday.packed_orders_today || 0,
+    returnUnboxToday: logsToday.return_unbox_today || 0,
+    avgPackingSec: avgSec,
+    estimatedOrdersPerHour: estPerHour,
+    pendingRemaining: orderTotals.pending_count || 0,
+    packedAllTime: orderTotals.packed_total || 0,
+    cancelledBlockedCount: orderTotals.cancelled_count || 0,
+    byPacker
+  };
+}
+
 module.exports = {
   db,
   DATA_DIR,
@@ -449,5 +543,6 @@ module.exports = {
   updateSettings,
   enrichOrderWithItems,
   findOrderByScanOrCode,
-  upsertOrdersBatch
+  upsertOrdersBatch,
+  getShiftProductivityStats
 };

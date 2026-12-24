@@ -35,8 +35,11 @@ const state = {
   lastScannedAtMs: 0,
 
   // Active Packing Order
+  stationMode: 'packing', // 'packing' | 'return_unbox'
   activeOrder: null,
   activeLog: null,
+  pendingRiskRetry: null,
+  pendingRiskPrevLog: null,
   queueStatusFilter: 'pending',
   stationOrders: [],
 
@@ -120,7 +123,33 @@ function playBeep(kind = 'scan') {
       gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
       osc.start(now);
       osc.stop(now + 0.15);
+    } else if (kind === 'error') {
+      // Loud 3-pulse low sawtooth alarm for duplicate packed or cancelled orders!
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(250, now);
+      osc.frequency.setValueAtTime(190, now + 0.15);
+      osc.frequency.setValueAtTime(250, now + 0.30);
+      gain.gain.setValueAtTime(0.32, now);
+      gain.gain.exponentialRampToValueAtTime(0.01, now + 0.48);
+      osc.start(now);
+      osc.stop(now + 0.5);
     }
+  } catch (_) {}
+}
+
+function speakVietnamese(text) {
+  const chk = document.getElementById('chkVoiceTts');
+  if (chk && !chk.checked) return;
+  if (!('speechSynthesis' in window) || !text) return;
+  try {
+    window.speechSynthesis.cancel();
+    const utter = new SpeechSynthesisUtterance(text);
+    utter.lang = 'vi-VN';
+    utter.rate = 1.15;
+    const voices = window.speechSynthesis.getVoices();
+    const viVoice = voices.find((v) => /vi/i.test(v.lang));
+    if (viVoice) utter.voice = viVoice;
+    window.speechSynthesis.speak(utter);
   } catch (_) {}
 }
 
@@ -624,6 +653,19 @@ async function handleDetectedCodeFromCamera(rawCode) {
   state.lastScannedCode = rawCode;
   state.lastScannedAtMs = now;
 
+  // Hands-free Action QR Cards (Pack Cam style: wave card under camera to finish or snap photo!)
+  const upperRaw = rawCode.trim().toUpperCase();
+  if (upperRaw === 'PACKSTATION:FINISH') {
+    document.getElementById('lastDetectedText').textContent = '✅ Thẻ lệnh QR: KẾT THÚC ĐƠN HIỆN TẠI';
+    await finishCurrentActiveOrder();
+    return;
+  }
+  if (upperRaw === 'PACKSTATION:SNAPSHOT') {
+    document.getElementById('lastDetectedText').textContent = '📸 Thẻ lệnh QR: CHỤP ẢNH KIỆN HÀNG';
+    await captureOrderSnapshot(false);
+    return;
+  }
+
   // Ignore if already packing this exact order
   if (state.activeOrder && state.activeLog) {
     const up = rawCode.toUpperCase();
@@ -659,9 +701,157 @@ document.getElementById('chkAutoScanQr').addEventListener('change', (e) => {
 });
 
 // ============================================================================
+// STATION MODE (PACKING vs RETURN UNBOX), SNAPSHOT & RISK MODAL
+// ============================================================================
+document.querySelectorAll('.mode-pill').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.mode-pill').forEach((b) => b.classList.remove('active'));
+    btn.classList.add('active');
+    state.stationMode = btn.dataset.mode;
+    showToast(
+      state.stationMode === 'return_unbox'
+        ? '↩️ Đã chuyển sang chế độ KHUI HÀNG HOÀN (Quay bóc kiện hoàn đối soát)'
+        : '📦 Đã chuyển sang chế độ ĐÓNG HÀNG ĐI',
+      'info'
+    );
+  });
+});
+
+document.getElementById('inpActivePacker').addEventListener('change', async (e) => {
+  const name = e.target.value.trim() || 'NV Ca 1';
+  state.settings.packer_name = name;
+  try {
+    await api('/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ packer_name: name })
+    });
+  } catch (_) {}
+});
+
+async function captureOrderSnapshot(silent = false) {
+  if (!state.activeLog || !state.activeOrder) {
+    if (!silent) showToast('Chưa có đơn hàng nào đang mở để chụp ảnh kiện!', 'warn');
+    return null;
+  }
+  const video = document.getElementById('liveVideo');
+  if (!video || !video.videoWidth) return null;
+
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+    // Burn anti-fraud proof caption strip onto bottom of snapshot JPEG
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.72)';
+    ctx.fillRect(0, canvas.height - 48, canvas.width, 48);
+    ctx.fillStyle = '#fde68a';
+    ctx.font = 'bold 18px sans-serif';
+    const modeLabel = state.stationMode === 'return_unbox' ? 'KHUI HOAN' : 'DONG HANG';
+    const packer = document.getElementById('inpActivePacker').value.trim() || 'NV';
+    const stamp = `[${modeLabel}] MVD: ${state.activeOrder.tracking_code || 'N/A'} | Don: ${state.activeOrder.order_code} | ${new Date().toLocaleString('vi-VN')} | NV: ${packer}`;
+    ctx.fillText(stamp, 16, canvas.height - 17);
+
+    const imageBase64 = canvas.toDataURL('image/jpeg', 0.85);
+    const res = await api(`/api/packing/${state.activeLog.id}/snapshot`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ imageBase64 })
+    });
+    if (!silent) {
+      playBeep('finish');
+      showToast('📸 Đã chụp & đóng dấu ảnh kiện hàng đối soát!', 'success');
+    }
+    return res;
+  } catch (err) {
+    if (!silent) showToast(`Lỗi chụp ảnh: ${err.message}`, 'error');
+    return null;
+  }
+}
+
+document.getElementById('btnSnapOrderPhoto').addEventListener('click', () => captureOrderSnapshot(false));
+
+function showRiskInterceptionModal(res, retryPayload) {
+  playBeep('error');
+  const modal = document.getElementById('riskAlertModal');
+  const icon = document.getElementById('riskModalIcon');
+  const title = document.getElementById('riskModalTitle');
+  const desc = document.getElementById('riskModalDesc');
+  const watchBtn = document.getElementById('btnRiskWatchPrev');
+
+  state.pendingRiskRetry = { ...retryPayload, force_repack: true };
+  state.pendingRiskPrevLog = res.previousLogs?.[0] || null;
+
+  if (res.blockReason === 'cancelled') {
+    icon.textContent = '⛔';
+    title.textContent = 'ĐƠN ĐÃ HỦY TRÊN SÀN — DỪNG ĐÓNG!';
+    desc.textContent = res.message;
+    watchBtn.classList.add('hidden');
+    speakVietnamese('Dừng lại! Đơn hàng này đã bị hủy trên sàn!');
+  } else {
+    icon.textContent = '⚠️';
+    title.textContent = 'CẢNH BÁO ĐƠN ĐÃ ĐÓNG RỒI!';
+    desc.textContent = res.message;
+    if (state.pendingRiskPrevLog) watchBtn.classList.remove('hidden');
+    else watchBtn.classList.add('hidden');
+    speakVietnamese('Cảnh báo! Đơn hàng này đã được đóng trước đó!');
+  }
+
+  modal.classList.remove('hidden');
+}
+
+function closeRiskModal() {
+  document.getElementById('riskAlertModal').classList.add('hidden');
+  state.pendingRiskRetry = null;
+}
+
+document.getElementById('btnRiskDismiss').addEventListener('click', closeRiskModal);
+document.getElementById('btnRiskForceRepack').addEventListener('click', async () => {
+  const payload = state.pendingRiskRetry;
+  closeRiskModal();
+  if (payload) await activateOrderForPacking(payload);
+});
+document.getElementById('btnRiskWatchPrev').addEventListener('click', async () => {
+  const prevLog = state.pendingRiskPrevLog;
+  closeRiskModal();
+  if (prevLog) {
+    document.querySelector('.tab-btn[data-tab="search"]').click();
+    const res = await api(`/api/packing-logs?q=${encodeURIComponent(prevLog.order_code)}`);
+    const found = res.logs.find((l) => l.id === prevLog.id) || res.logs[0];
+    if (found) openLogInEvidencePlayer(found);
+  }
+});
+
+// Printable Hands-free Action QR Cards Modal
+document.getElementById('btnOpenActionQrModal').addEventListener('click', () => {
+  const modal = document.getElementById('actionQrModal');
+  const finishEl = document.getElementById('qrSvgFinish');
+  const snapEl = document.getElementById('qrSvgSnapshot');
+  finishEl.innerHTML = '';
+  snapEl.innerHTML = '';
+  if (window.ZXing && window.ZXing.BrowserQRCodeSvgWriter) {
+    const writer = new window.ZXing.BrowserQRCodeSvgWriter();
+    writer.writeToDom(finishEl, 'PACKSTATION:FINISH', 190, 190);
+    writer.writeToDom(snapEl, 'PACKSTATION:SNAPSHOT', 190, 190);
+  }
+  modal.classList.remove('hidden');
+});
+document.getElementById('btnCloseActionQrModal').addEventListener('click', () => {
+  document.getElementById('actionQrModal').classList.add('hidden');
+});
+document.getElementById('btnPrintActionQr').addEventListener('click', () => {
+  const content = document.getElementById('actionQrCardsArea').innerHTML;
+  const w = window.open('', '_blank', 'width=700,height=480');
+  w.document.write(`<html><head><title>Thẻ QR Bàn Đóng Hàng</title><style>body{font-family:sans-serif;display:flex;gap:24px;justify-content:center;padding:24px}.action-qr-box{border:3px solid #000;border-radius:12px;padding:18px;text-align:center}.action-qr-title{font-weight:900;font-size:16px;margin:8px 0}</style></head><body>${content}<script>setTimeout(()=>{window.print();},300);<\/script></body></html>`);
+  w.document.close();
+});
+
+// ============================================================================
 // ACTIVATE ORDER, RECORD TIMESTAMP & RENDER LARGE PACKING CARDS
 // ============================================================================
-async function activateOrderForPacking({ order_id = null, raw_code = null, trigger_method = 'manual' }) {
+async function activateOrderForPacking({ order_id = null, raw_code = null, trigger_method = 'manual', force_repack = false }) {
   try {
     // Auto-start continuous recording if enabled and not yet recording
     if (!state.isRecording && document.getElementById('chkAutoStartRec').checked) {
@@ -683,10 +873,16 @@ async function activateOrderForPacking({ order_id = null, raw_code = null, trigg
       return;
     }
 
+    // Auto-capture parcel completion snapshot of the PREVIOUS active order right before switching!
+    if (state.activeLog && state.settings.auto_snapshot_enabled !== 'false') {
+      await captureOrderSnapshot(true);
+    }
+
     // Check 30-min auto-split rollover before marking new order start
     await maybeRolloverSessionBeforeNewOrder();
 
     const offsetSec = getCurrentSessionOffsetSec();
+    const packerName = document.getElementById('inpActivePacker').value.trim() || state.settings.packer_name || 'NV Ca 1';
     const res = await api('/api/packing/start-order', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -695,11 +891,19 @@ async function activateOrderForPacking({ order_id = null, raw_code = null, trigg
         offset_sec: offsetSec,
         order_id,
         raw_code,
-        trigger_method
+        trigger_method,
+        log_type: state.stationMode,
+        packer_name: packerName,
+        force_repack
       })
     });
 
     if (res.alreadyActive) {
+      return;
+    }
+
+    if (res.blocked) {
+      showRiskInterceptionModal(res, { order_id, raw_code, trigger_method });
       return;
     }
 
@@ -709,9 +913,19 @@ async function activateOrderForPacking({ order_id = null, raw_code = null, trigg
     state.sessionOrdersCount += 1;
     document.getElementById('lblSessionOrders').textContent = String(state.sessionOrdersCount);
 
+    // Voice TTS Announcement (PackingProof style)
+    const totalQty = (res.order.items || []).reduce((s, i) => s + (Number(i.quantity) || 1), 0);
+    const modePrefix = state.stationMode === 'return_unbox' ? 'Khui hàng hoàn. ' : '';
+    const noteAlert = res.order.buyer_note ? '. Chú ý có ghi chú đơn hàng!' : '';
+    if (totalQty > 0) {
+      speakVietnamese(`${modePrefix}Tổng ${totalQty} món${noteAlert}`);
+    } else if (res.isAdhoc) {
+      speakVietnamese(`${modePrefix}Đơn ngoài danh sách Excel`);
+    }
+
     renderActiveOrderWorkspace(res.order, res.activeLog, res.isAdhoc);
     refreshStationQueue();
-    loadSystemStatusBadgeOnly();
+    refreshShiftKpis();
   } catch (err) {
     showToast(err.message, 'error');
   }
@@ -722,6 +936,7 @@ function renderActiveOrderWorkspace(order, activeLog, isAdhoc = false) {
   document.getElementById('activeOrderContent').classList.remove('hidden');
 
   const banner = document.getElementById('orderHeroBanner');
+  banner.classList.toggle('return-theme', state.stationMode === 'return_unbox');
   banner.classList.add('flash-new');
   setTimeout(() => banner.classList.remove('flash-new'), 900);
 
@@ -743,13 +958,26 @@ function renderActiveOrderWorkspace(order, activeLog, isAdhoc = false) {
   const logBadge = document.getElementById('activeLogBadge');
   const offsetPill = document.getElementById('activeVideoOffset');
   if (activeLog) {
-    logBadge.textContent = '● ĐANG GHI VIDEO ĐƠN NÀY';
-    logBadge.style.background = '#10b981';
+    if (state.stationMode === 'return_unbox') {
+      logBadge.textContent = '↩️ ĐANG GHI KHUI HÀNG HOÀN';
+      logBadge.style.background = '#c084fc';
+    } else {
+      logBadge.textContent = '● ĐANG GHI VIDEO ĐƠN NÀY';
+      logBadge.style.background = '#10b981';
+    }
     offsetPill.textContent = `Mốc bắt đầu: ${formatDuration(activeLog.start_offset_sec)}`;
   } else {
     logBadge.textContent = '👁 XEM TRƯỚC (CHƯA GHI)';
     logBadge.style.background = '#f59e0b';
     offsetPill.textContent = 'Chưa bật quay';
+  }
+
+  const noteBanner = document.getElementById('buyerNoteBanner');
+  if (order.buyer_note) {
+    noteBanner.textContent = `📝 GHI CHÚ ĐƠN HÀNG: ${order.buyer_note}`;
+    noteBanner.classList.remove('hidden');
+  } else {
+    noteBanner.classList.add('hidden');
   }
 
   const totalQty = (order.items || []).reduce((s, i) => s + (Number(i.quantity) || 1), 0);
@@ -828,6 +1056,10 @@ async function finishCurrentActiveOrder() {
     return;
   }
 
+  if (state.settings.auto_snapshot_enabled !== 'false') {
+    await captureOrderSnapshot(true);
+  }
+
   await api('/api/packing/finish-current', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -838,13 +1070,13 @@ async function finishCurrentActiveOrder() {
   });
 
   playBeep('finish');
-  showToast(`✅ Đã chốt xong mốc video đơn ${state.activeOrder?.order_code || ''}!`, 'success');
+  showToast(`✅ Đã chốt mốc video & lưu ảnh kiện đơn ${state.activeOrder?.order_code || ''}!`, 'success');
   state.activeOrder = null;
   state.activeLog = null;
   document.getElementById('activeOrderContent').classList.add('hidden');
   document.getElementById('activeOrderEmpty').classList.remove('hidden');
   refreshStationQueue();
-  loadSystemStatusBadgeOnly();
+  refreshShiftKpis();
 }
 
 document.getElementById('btnFinishCurrentOrder').addEventListener('click', finishCurrentActiveOrder);
@@ -919,9 +1151,18 @@ let scannerBuffer = '';
 let lastKeyTime = 0;
 
 document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    closeRiskModal();
+    document.getElementById('actionQrModal').classList.add('hidden');
+  }
   if (e.key === 'F2') {
     e.preventDefault();
     finishCurrentActiveOrder();
+    return;
+  }
+  if (e.key === 'F3') {
+    e.preventDefault();
+    captureOrderSnapshot(false);
     return;
   }
   if (e.key === 'F4') {
@@ -1418,15 +1659,22 @@ async function loadPackingLogsSearch() {
     const endStr = log.end_offset_sec !== null ? formatDuration(log.end_offset_sec) : 'Đang quay';
     const durSec = log.end_offset_sec !== null ? Math.round(log.end_offset_sec - log.start_offset_sec) : null;
 
+    const isReturn = log.log_type === 'return_unbox';
     div.innerHTML = `
       <div class="flex-row" style="justify-content:space-between">
-        <strong>${escapeHtml(log.tracking_code || log.order_code)}</strong>
-        <span class="badge ${log.video_available ? 'emerald' : 'amber'}">
+        <div class="flex-row gap-6">
+          <span class="badge ${isReturn ? 'purple' : 'emerald'}">${isReturn ? '↩️ Khui hoàn' : '📦 Đóng đi'}</span>
+          <strong>${escapeHtml(log.tracking_code || log.order_code)}</strong>
+        </div>
+        <span class="badge ${log.video_available ? 'subtle' : 'amber'}">
           ${log.video_available ? `${formatDuration(log.start_offset_sec)} → ${endStr}` : 'Đã xóa quá hạn'}
         </span>
       </div>
       <div class="text-muted text-sm mt-4">
-        Mã đơn: <strong>${escapeHtml(log.order_code)}</strong> ${durSec !== null ? `• Thời lượng đóng: ${durSec}s` : ''}
+        Mã đơn: <strong>${escapeHtml(log.order_code)}</strong>
+        ${durSec !== null ? `• ${durSec}s` : ''}
+        ${log.packer_name ? `• 👤 ${escapeHtml(log.packer_name)}` : ''}
+        ${log.snapshot_url ? '• 📸 Có ảnh' : ''}
       </div>
       <div class="text-muted text-sm">
         🕒 ${escapeHtml(log.started_at)}
@@ -1477,7 +1725,25 @@ function openLogInEvidencePlayer(log) {
   document.getElementById('playerClipRangeBadge').textContent =
     `Mốc video: ${formatDuration(log.start_offset_sec)} → ${endLabel}`;
   document.getElementById('playerMetaSub').textContent =
-    `Quay lúc: ${log.started_at} • Nguồn: ${log.camera_label || 'Camera'} • Ca #${log.session_id}`;
+    `Quay lúc: ${log.started_at} • NV: ${log.packer_name || 'Mặc định'} • Nguồn: ${log.camera_label || 'Camera'} • Ca #${log.session_id}`;
+
+  const snapBar = document.getElementById('playerSnapshotBar');
+  if (log.snapshot_url) {
+    snapBar.innerHTML = `
+      <img src="${escapeHtml(log.snapshot_url)}?t=${log.id}" alt="Snapshot" id="playerSnapThumb" />
+      <div>
+        <div style="font-weight:700;font-size:13.5px">📸 Ảnh chụp đối soát kiện hàng</div>
+        <div class="text-muted text-sm">Bấm vào ảnh để phóng to hoặc tải kèm clip MP4 khi gửi khiếu nại sàn.</div>
+      </div>
+      <a href="${escapeHtml(log.snapshot_url)}?download=1" class="btn btn-secondary btn-sm ml-auto">⬇ Tải ảnh (.jpg)</a>
+    `;
+    snapBar.classList.remove('hidden');
+    snapBar.querySelector('#playerSnapThumb').addEventListener('click', () => {
+      openLightbox(log.snapshot_url, `Ảnh đối soát đơn ${log.tracking_code || log.order_code}`);
+    });
+  } else {
+    snapBar.classList.add('hidden');
+  }
 
   const preroll = Number(document.getElementById('inpExportPreroll').value) || 2;
   const seekTarget = Math.max(0, Number(log.start_offset_sec) - preroll);
@@ -1580,14 +1846,15 @@ document.getElementById('btnExportOrderClip').addEventListener('click', async ()
   try {
     const prerollSec = Number(document.getElementById('inpExportPreroll').value) || 2;
     const postrollSec = Number(document.getElementById('inpExportPostroll').value) || 2;
+    const watermark = document.getElementById('chkExportWatermark').checked;
     const res = await api(`/api/packing-logs/${state.currentEvidenceLog.id}/export-clip`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prerollSec, postrollSec })
+      body: JSON.stringify({ prerollSec, postrollSec, watermark })
     });
 
     const banner = document.getElementById('exportResultBanner');
-    banner.innerHTML = `✅ Đã cắt xong clip riêng cho đơn này (<strong>${Math.round(res.durationSec)} giây</strong>): <a href="${res.downloadUrl}?download=1" style="color:#34d399;font-weight:800;text-decoration:underline">⬇ Tải xuống ${escapeHtml(res.filename)}</a>`;
+    banner.innerHTML = `✅ Đã cắt xong clip ${res.watermarked ? '<strong>CÓ ĐÓNG DẤU WATERMARK</strong>' : ''} (<strong>${Math.round(res.durationSec)} giây</strong>): <a href="${res.downloadUrl}?download=1" style="color:#34d399;font-weight:800;text-decoration:underline">⬇ Tải xuống ${escapeHtml(res.filename)}</a>`;
     banner.classList.remove('hidden');
 
     // Trigger instant browser download
@@ -1610,11 +1877,20 @@ document.getElementById('btnExportOrderClip').addEventListener('click', async ()
 // ============================================================================
 // TAB 4: SYSTEM SETTINGS & 30-DAY STORAGE MANAGEMENT
 // ============================================================================
-async function loadSystemStatusBadgeOnly() {
+async function refreshShiftKpis() {
   try {
-    const res = await api('/api/system/status');
-    document.getElementById('navPendingBadge').textContent = res.counts.pendingOrders;
+    const res = await api('/api/stats/productivity');
+    const p = res.productivity;
+    document.getElementById('kpiPackedToday').textContent = `${p.packedToday} đơn`;
+    document.getElementById('kpiReturnToday').textContent = `${p.returnUnboxToday} đơn`;
+    document.getElementById('kpiAvgSpeed').textContent =
+      p.avgPackingSec > 0 ? `${p.avgPackingSec}s/đơn (~${p.estimatedOrdersPerHour} đơn/h)` : 'Chưa đủ dữ liệu';
+    document.getElementById('navPendingBadge').textContent = p.pendingRemaining;
   } catch (_) {}
+}
+
+async function loadSystemStatusBadgeOnly() {
+  return refreshShiftKpis();
 }
 
 async function loadSystemStatus() {
@@ -1627,7 +1903,14 @@ async function loadSystemStatus() {
     document.getElementById('setAutoSplitMinutes').value = res.settings.auto_split_minutes || '30';
     document.getElementById('setPrerollSec').value = res.settings.preroll_sec || '2';
     document.getElementById('setPostrollSec').value = res.settings.postroll_sec || '2';
+    document.getElementById('setShopName').value = res.settings.shop_name || 'GENEROS';
+    document.getElementById('setPackerName').value = res.settings.packer_name || 'NV Ca 1';
+    document.getElementById('inpActivePacker').value = res.settings.packer_name || 'NV Ca 1';
     document.getElementById('setSoundEnabled').checked = res.settings.sound_enabled !== 'false';
+    document.getElementById('setWatermarkEnabled').checked = res.settings.watermark_enabled !== 'false';
+    document.getElementById('chkExportWatermark').checked = res.settings.watermark_enabled !== 'false';
+    document.getElementById('setAutoSnapshotEnabled').checked = res.settings.auto_snapshot_enabled !== 'false';
+    document.getElementById('chkVoiceTts').checked = res.settings.voice_tts_enabled !== 'false';
 
     document.getElementById('inpExportPreroll').value = res.settings.preroll_sec || '2';
     document.getElementById('inpExportPostroll').value = res.settings.postroll_sec || '2';
@@ -1640,6 +1923,21 @@ async function loadSystemStatus() {
     document.getElementById('statExportFiles').textContent = `${res.storage.exportFiles} file .mp4`;
     document.getElementById('statRecordedOrders').textContent = String(res.counts.recordedClips);
     document.getElementById('navPendingBadge').textContent = res.counts.pendingOrders;
+
+    if (res.productivity) {
+      const p = res.productivity;
+      document.getElementById('kpiPackedToday').textContent = `${p.packedToday} đơn`;
+      document.getElementById('kpiReturnToday').textContent = `${p.returnUnboxToday} đơn`;
+      document.getElementById('kpiAvgSpeed').textContent =
+        p.avgPackingSec > 0 ? `${p.avgPackingSec}s/đơn (~${p.estimatedOrdersPerHour} đơn/h)` : 'Chưa đủ dữ liệu';
+
+      const bdEl = document.getElementById('packerBreakdownList');
+      if (p.byPacker && p.byPacker.length > 0) {
+        bdEl.innerHTML = p.byPacker
+          .map((row) => `<div class="mt-4">👤 <strong>${escapeHtml(row.packer)}</strong>: ${row.clips_count} lượt quay ${row.avg_sec ? `(TB ${row.avg_sec}s/đơn)` : ''}</div>`)
+          .join('');
+      }
+    }
   } catch (err) {
     console.error(err);
   }
@@ -1653,7 +1951,11 @@ document.getElementById('settingsForm').addEventListener('submit', async (e) => 
     auto_split_minutes: document.getElementById('setAutoSplitMinutes').value,
     preroll_sec: document.getElementById('setPrerollSec').value,
     postroll_sec: document.getElementById('setPostrollSec').value,
-    sound_enabled: document.getElementById('setSoundEnabled').checked ? 'true' : 'false'
+    shop_name: document.getElementById('setShopName').value.trim(),
+    packer_name: document.getElementById('setPackerName').value.trim(),
+    sound_enabled: document.getElementById('setSoundEnabled').checked ? 'true' : 'false',
+    watermark_enabled: document.getElementById('setWatermarkEnabled').checked ? 'true' : 'false',
+    auto_snapshot_enabled: document.getElementById('setAutoSnapshotEnabled').checked ? 'true' : 'false'
   };
   await api('/api/settings', {
     method: 'PUT',

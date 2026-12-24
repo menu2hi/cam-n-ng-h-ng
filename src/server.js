@@ -15,7 +15,8 @@ const {
   updateSettings,
   enrichOrderWithItems,
   findOrderByScanOrCode,
-  upsertOrdersBatch
+  upsertOrdersBatch,
+  getShiftProductivityStats
 } = require('./db');
 
 const { parseExcelOrders, parseThermalPdfOrders } = require('./parsers');
@@ -23,6 +24,7 @@ const XLSX = require('xlsx');
 const {
   VIDEOS_DIR,
   EXPORTS_DIR,
+  SNAPSHOTS_DIR,
   resolveSessionVideoPath,
   finalizeVideoSession,
   exportOrderClip,
@@ -46,6 +48,14 @@ app.use('/media/exports', (req, res, next) => {
   }
   next();
 }, express.static(EXPORTS_DIR));
+
+app.use('/media/snapshots', (req, res, next) => {
+  if (req.query.download === '1') {
+    const filename = path.basename(req.path);
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+  }
+  next();
+}, express.static(SNAPSHOTS_DIR));
 
 // Serve offline QR & 1D Barcode scanner libraries from node_modules
 app.get('/vendor/jsqr.js', (req, res) => {
@@ -121,8 +131,18 @@ app.get('/api/system/status', (req, res) => {
         catalogItems: totalCatalog || 0
       },
       lanIps: getLocalLanIps(),
+      productivity: getShiftProductivityStats(),
       port: PORT
     });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+app.get('/api/stats/productivity', (req, res) => {
+  try {
+    const date = req.query.date ? String(req.query.date).trim() : null;
+    res.json({ ok: true, productivity: getShiftProductivityStats(date) });
   } catch (err) {
     res.status(500).json({ ok: false, error: err.message });
   }
@@ -671,7 +691,10 @@ app.post('/api/packing/start-order', (req, res) => {
       offset_sec,
       raw_code,
       order_id,
-      trigger_method = 'qr_camera'
+      trigger_method = 'qr_camera',
+      log_type = 'packing',
+      packer_name = '',
+      force_repack = false
     } = req.body || {};
 
     if (!session_id) {
@@ -679,6 +702,9 @@ app.post('/api/packing/start-order', (req, res) => {
     }
 
     const offsetSec = Math.max(0, Number(offset_sec) || 0);
+    const effectiveLogType = log_type === 'return_unbox' ? 'return_unbox' : 'packing';
+    const settings = getSettings();
+    const effectivePacker = String(packer_name || settings.packer_name || '').trim();
 
     // 1. Find target order (by explicit order_id or scanned raw_code)
     let order = null;
@@ -718,7 +744,11 @@ app.post('/api/packing/start-order', (req, res) => {
       ORDER BY id DESC LIMIT 1
     `).get(Number(session_id));
 
-    if (currentOpen && (currentOpen.order_id === order.id || currentOpen.order_code === order.order_code)) {
+    if (
+      currentOpen &&
+      (currentOpen.order_id === order.id || currentOpen.order_code === order.order_code) &&
+      (currentOpen.log_type || 'packing') === effectiveLogType
+    ) {
       return res.json({
         ok: true,
         alreadyActive: true,
@@ -726,6 +756,46 @@ app.post('/api/packing/start-order', (req, res) => {
         order,
         isAdhoc
       });
+    }
+
+    // 2b. PRO RISK GUARDS: Post-Print Cancelled Order Interception & Duplicate Packing Guard!
+    if (!force_repack && !isAdhoc) {
+      if (effectiveLogType === 'packing' && order.status === 'cancelled') {
+        return res.json({
+          ok: true,
+          blocked: true,
+          blockReason: 'cancelled',
+          message: `⛔ ĐƠN ĐÃ HỦY TRÊN SÀN (${order.order_code})! Tuyệt đối KHÔNG đóng gói đơn này!`,
+          order
+        });
+      }
+
+      const prevSameTypeLogs = (order.packing_logs || []).filter(
+        (l) => (l.log_type || 'packing') === effectiveLogType && l.end_offset_sec !== null
+      );
+
+      if (effectiveLogType === 'packing' && (order.status === 'packed' || prevSameTypeLogs.length > 0)) {
+        const lastPackedAt = prevSameTypeLogs[0]?.started_at || order.updated_at || 'trước đó';
+        return res.json({
+          ok: true,
+          blocked: true,
+          blockReason: 'duplicate_packed',
+          message: `⚠️ CẢNH BÁO ĐÓNG TRÙNG: Đơn ${order.tracking_code || order.order_code} ĐÃ ĐÓNG RỒI (lúc ${lastPackedAt})!`,
+          previousLogs: prevSameTypeLogs,
+          order
+        });
+      }
+
+      if (effectiveLogType === 'return_unbox' && prevSameTypeLogs.length > 0) {
+        return res.json({
+          ok: true,
+          blocked: true,
+          blockReason: 'duplicate_return',
+          message: `⚠️ Đơn hoàn ${order.tracking_code || order.order_code} đã được quay khui hoàn trước đó (lúc ${prevSameTypeLogs[0].started_at})!`,
+          previousLogs: prevSameTypeLogs,
+          order
+        });
+      }
     }
 
     // 3. Close previous open order log on this session
@@ -738,27 +808,31 @@ app.post('/api/packing/start-order', (req, res) => {
         WHERE id = ?
       `).run(endSec, currentOpen.id);
 
-      if (currentOpen.order_id) {
+      if (currentOpen.order_id && (currentOpen.log_type || 'packing') === 'packing') {
         db.prepare(`
-          UPDATE orders SET status = 'packed', updated_at = datetime('now', 'localtime') WHERE id = ?
+          UPDATE orders SET status = 'packed', updated_at = datetime('now', 'localtime') WHERE id = ? AND status != 'cancelled'
         `).run(currentOpen.order_id);
       }
       closedPrevious = { ...currentOpen, end_offset_sec: endSec };
     }
 
     // 4. Open new packing log for the scanned order
-    db.prepare(`UPDATE orders SET status = 'packing', updated_at = datetime('now', 'localtime') WHERE id = ?`).run(order.id);
+    if (effectiveLogType === 'packing' && order.status !== 'cancelled') {
+      db.prepare(`UPDATE orders SET status = 'packing', updated_at = datetime('now', 'localtime') WHERE id = ?`).run(order.id);
+    }
 
     const insertInfo = db.prepare(`
-      INSERT INTO packing_logs (order_id, order_code, tracking_code, session_id, start_offset_sec, started_at, trigger_method)
-      VALUES (?, ?, ?, ?, ?, datetime('now', 'localtime'), ?)
+      INSERT INTO packing_logs (order_id, order_code, tracking_code, session_id, start_offset_sec, started_at, trigger_method, log_type, packer_name)
+      VALUES (?, ?, ?, ?, ?, datetime('now', 'localtime'), ?, ?, ?)
     `).run(
       order.id,
       order.order_code,
       order.tracking_code || '',
       Number(session_id),
       offsetSec,
-      trigger_method
+      trigger_method,
+      effectiveLogType,
+      effectivePacker
     );
 
     const activeLog = db.prepare(`SELECT * FROM packing_logs WHERE id = ?`).get(Number(insertInfo.lastInsertRowid));
@@ -766,6 +840,7 @@ app.post('/api/packing/start-order', (req, res) => {
 
     res.json({
       ok: true,
+      blocked: false,
       alreadyActive: false,
       activeLog,
       closedPrevious,
@@ -800,13 +875,40 @@ app.post('/api/packing/finish-current', (req, res) => {
       WHERE id = ?
     `).run(endSec, currentOpen.id);
 
-    if (currentOpen.order_id) {
+    if (currentOpen.order_id && (currentOpen.log_type || 'packing') === 'packing') {
       db.prepare(`
-        UPDATE orders SET status = 'packed', updated_at = datetime('now', 'localtime') WHERE id = ?
+        UPDATE orders SET status = 'packed', updated_at = datetime('now', 'localtime') WHERE id = ? AND status != 'cancelled'
       `).run(currentOpen.order_id);
     }
 
     res.json({ ok: true, closed: { ...currentOpen, end_offset_sec: endSec } });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+/**
+ * Save high-res proof JPEG snapshot of the parcel captured from live camera
+ */
+app.post('/api/packing/:logId/snapshot', (req, res) => {
+  try {
+    const logId = Number(req.params.logId);
+    const log = db.prepare(`SELECT * FROM packing_logs WHERE id = ?`).get(logId);
+    if (!log) return res.status(404).json({ ok: false, error: 'Không tìm thấy bản ghi đóng hàng.' });
+
+    const matches = String(req.body?.imageBase64 || '').match(/^data:image\/([a-zA-Z0-9+]+);base64,(.+)$/);
+    if (!matches) return res.status(400).json({ ok: false, error: 'Dữ liệu ảnh chụp không hợp lệ.' });
+
+    const safeCode = (log.tracking_code || log.order_code || `log${logId}`).replace(/[^a-zA-Z0-9_-]/g, '_');
+    const filename = `snap_${safeCode}_${logId}.jpg`;
+    fs.writeFileSync(path.join(SNAPSHOTS_DIR, filename), Buffer.from(matches[2], 'base64'));
+
+    db.prepare(`UPDATE packing_logs SET snapshot_filename = ? WHERE id = ?`).run(filename, logId);
+    res.json({
+      ok: true,
+      filename,
+      snapshot_url: `/media/snapshots/${filename}`
+    });
   } catch (err) {
     res.status(500).json({ ok: false, error: err.message });
   }
@@ -878,6 +980,7 @@ app.get('/api/packing-logs', (req, res) => {
         video_available: videoAvailable,
         stream_url: `/api/sessions/${r.session_id}/stream`,
         exported_clip_url: r.exported_clip ? `/media/exports/${r.exported_clip}` : null,
+        snapshot_url: r.snapshot_filename ? `/media/snapshots/${r.snapshot_filename}` : null,
         order
       };
     });
@@ -959,7 +1062,8 @@ app.post('/api/packing-logs/:id/export-clip', async (req, res) => {
     const logId = Number(req.params.id);
     const prerollSec = req.body?.prerollSec;
     const postrollSec = req.body?.postrollSec;
-    const clip = await exportOrderClip(logId, { prerollSec, postrollSec });
+    const watermark = req.body?.watermark;
+    const clip = await exportOrderClip(logId, { prerollSec, postrollSec, watermark });
     res.json({ ok: true, ...clip });
   } catch (err) {
     res.status(500).json({ ok: false, error: err.message });
