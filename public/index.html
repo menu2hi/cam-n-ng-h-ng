@@ -1,0 +1,570 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Packing Video Station — Quay & Đối Soát Đóng Hàng</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- TOP HEADER -->
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-icon">📦</span>
+      <div>
+        <div class="brand-title">Packing Video Station</div>
+        <div class="brand-sub">Quay liên tục • Tự nhận QR đơn • Tra cứu & cắt clip 1 chạm</div>
+      </div>
+    </div>
+
+    <nav class="main-tabs">
+      <button class="tab-btn active" data-tab="station">
+        <span>🎥</span> Bàn Đóng Hàng
+        <span class="tab-badge" id="navPendingBadge">0</span>
+      </button>
+      <button class="tab-btn" data-tab="catalog">
+        <span>📥</span> Nhập Đơn & Kho Ảnh
+        <span class="tab-badge warn hidden" id="navMissingImgBadge">0 thiếu ảnh</span>
+      </button>
+      <button class="tab-btn" data-tab="search">
+        <span>🔍</span> Tra Cứu Video
+      </button>
+      <button class="tab-btn" data-tab="settings">
+        <span>⚙️</span> Lưu Trữ (30 ngày) & Hướng Dẫn
+      </button>
+    </nav>
+
+    <div class="rec-global-pill idle" id="globalRecPill" title="Trạng thái ca quay liên tục">
+      <span class="rec-dot"></span>
+      <span id="globalRecText">CHƯA QUAY</span>
+      <span id="globalRecTimer" class="mono">00:00:00</span>
+    </div>
+  </header>
+
+  <!-- TOAST CONTAINER -->
+  <div id="toastContainer" class="toast-container"></div>
+
+  <!-- ===================================================================== -->
+  <!-- TAB 1: BÀN ĐÓNG HÀNG (PACKING STATION)                                -->
+  <!-- ===================================================================== -->
+  <main class="tab-panel active" id="tab-station">
+    <div class="station-grid">
+      <!-- LEFT COLUMN: CAMERA + CONTINUOUS RECORDER + ORDER QUEUE -->
+      <section class="station-left">
+        <div class="card camera-card">
+          <div class="card-header compact">
+            <div class="flex-row gap-8">
+              <span class="section-title">📱 Camera Bàn Đóng Hàng</span>
+              <span class="badge subtle" id="scannerEngineBadge">QR + Barcode</span>
+            </div>
+            <div class="flex-row gap-6">
+              <select id="cameraSelect" class="input-sm" title="Chọn nguồn Camera (Điện thoại qua Camo/DroidCam/Continuity hoặc Webcam)">
+                <option value="">-- Đang tìm Camera... --</option>
+              </select>
+              <button class="btn btn-ghost btn-sm" id="btnRefreshCams" title="Quét lại danh sách Camera">↻</button>
+            </div>
+          </div>
+
+          <div class="video-preview-wrap" id="videoPreviewWrap">
+            <video id="liveVideo" autoplay playsinline muted></video>
+            <!-- QR Targeting Overlay -->
+            <div class="qr-aim-overlay" id="qrAimOverlay">
+              <div class="qr-aim-box">
+                <span class="qr-aim-label">Đặt phiếu đơn vào khung hình để tự đọc QR / Barcode</span>
+              </div>
+            </div>
+            <div class="cam-overlay-top">
+              <span class="cam-pill rec hidden" id="camRecOverlay">● REC <span id="camRecTime" class="mono">00:00:00</span></span>
+              <span class="cam-pill scan-on" id="camScanStatus">🔍 Tự đọc QR: BẬT</span>
+            </div>
+            <div class="cam-overlay-bottom" id="lastDetectedBar">
+              <span id="lastDetectedText">Sẵn sàng nhận diện phiếu đơn hàng...</span>
+            </div>
+          </div>
+
+          <!-- RECORDING CONTROLS -->
+          <div class="rec-controls">
+            <button class="btn btn-rec-start btn-lg full-width" id="btnToggleRecord">
+              🔴 BẮT ĐẦU CA QUAY LIÊN TỤC
+            </button>
+
+            <div class="rec-meta-bar">
+              <label class="checkbox-inline" title="Tự động dùng camera đọc mã QR/Barcode trên tờ phiếu in nhiệt">
+                <input type="checkbox" id="chkAutoScanQr" checked />
+                <span>Tự đọc QR/Barcode qua Camera</span>
+              </label>
+              <label class="checkbox-inline" title="Nếu quên bấm Quay mà quét đơn, hệ thống tự động bật quay luôn">
+                <input type="checkbox" id="chkAutoStartRec" checked />
+                <span>Tự bật quay khi quét đơn</span>
+              </label>
+            </div>
+
+            <div class="rec-stats-line" id="recStatsLine">
+              <span>Chất lượng: <strong id="lblQuality">720p Tiết kiệm</strong></span>
+              <span>•</span>
+              <span>Đã lưu ổ cứng: <strong id="lblSavedSize">0 MB</strong></span>
+              <span>•</span>
+              <span>Đơn trong ca: <strong id="lblSessionOrders">0</strong></span>
+            </div>
+          </div>
+        </div>
+
+        <!-- MINI QUEUE OF TODAY'S ORDERS -->
+        <div class="card queue-card">
+          <div class="card-header compact">
+            <div class="queue-filter-tabs">
+              <button class="q-tab active" data-qstatus="pending">Chờ đóng (<span id="cntQueuePending">0</span>)</button>
+              <button class="q-tab" data-qstatus="packed">Đã đóng (<span id="cntQueuePacked">0</span>)</button>
+            </div>
+            <button class="btn btn-secondary btn-sm" id="btnNextPending" title="Chuyển nhanh sang đơn chờ đóng tiếp theo (Phím tắt: F4)">
+              Đơn kế tiếp (F4) →
+            </button>
+          </div>
+          <div class="queue-list" id="stationQueueList">
+            <div class="empty-hint">Chưa có đơn chờ đóng. Hãy nạp file Excel ở mục "Nhập Đơn & Kho Ảnh".</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- RIGHT COLUMN: MANUAL/SCANNER INPUT + BIG ACTIVE ORDER DISPLAY -->
+      <section class="station-right">
+        <!-- BARCODE / QUICK SEARCH BAR -->
+        <div class="card scan-bar-card">
+          <div class="scan-input-row">
+            <div class="scan-input-wrapper">
+              <span class="scan-icon">🔎</span>
+              <input
+                type="text"
+                id="manualCodeInput"
+                class="scan-input"
+                placeholder="Đưa phiếu vào Camera, dùng máy tít mã, hoặc gõ 4-5 ký tự cuối mã đơn (VD: c23njknmc24, 4278C) rồi Enter..."
+                autocomplete="off"
+              />
+              <div id="lookupSuggestions" class="lookup-dropdown hidden"></div>
+            </div>
+            <button class="btn btn-primary" id="btnTriggerCode">Mở & Đánh dấu đơn</button>
+          </div>
+        </div>
+
+        <!-- ACTIVE ORDER WORKSPACE -->
+        <div class="card active-order-card" id="activeOrderCard">
+          <!-- IDLE STATE -->
+          <div id="activeOrderEmpty" class="active-order-empty">
+            <div class="empty-hero-icon">📦</div>
+            <h2>Sẵn sàng đóng đơn tiếp theo</h2>
+            <p>
+              1. Bấm <strong>"Bắt đầu ca quay liên tục"</strong> bên trái.<br />
+              2. Đặt tờ phiếu in đơn dưới góc quay Camera (hoặc gõ 4 ký tự cuối / chọn đơn bên trái).<br />
+              3. Màn hình sẽ hiện <strong>toàn bộ món hàng + hình ảnh + số lượng</strong> và tự lưu mốc thời gian video!
+            </p>
+          </div>
+
+          <!-- POPULATED ORDER STATE -->
+          <div id="activeOrderContent" class="hidden">
+            <div class="order-hero-banner" id="orderHeroBanner">
+              <div class="order-hero-left">
+                <div class="order-status-line">
+                  <span class="live-pack-pill" id="activeLogBadge">● ĐANG GHI MỐC ĐƠN</span>
+                  <span class="carrier-pill" id="activeCarrier">SPX Express</span>
+                  <span class="mono timestamp-pill" id="activeVideoOffset">Mốc video: 00:00:00</span>
+                </div>
+                <div class="order-codes-row">
+                  <div class="code-block">
+                    <span class="code-label">MÃ VẬN ĐƠN</span>
+                    <span class="code-value highlight" id="activeTrackingCode">---</span>
+                  </div>
+                  <div class="code-divider"></div>
+                  <div class="code-block">
+                    <span class="code-label">MÃ ĐƠN HÀNG</span>
+                    <span class="code-value" id="activeOrderCode">---</span>
+                  </div>
+                  <div class="code-divider" id="customerDivider"></div>
+                  <div class="code-block" id="customerBlock">
+                    <span class="code-label">KHÁCH NHẬN</span>
+                    <span class="code-value customer" id="activeCustomerName">---</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="order-hero-right">
+                <div class="total-qty-box" id="activeTotalQtyBox">
+                  <div class="total-qty-label">TỔNG SỐ MÓN</div>
+                  <div class="total-qty-num" id="activeTotalQty">1</div>
+                </div>
+                <button class="btn btn-success btn-finish-order" id="btnFinishCurrentOrder" title="Đóng mốc kết thúc đơn hiện tại (Phím tắt: F2)">
+                  ✅ Xong đơn này (F2)
+                </button>
+              </div>
+            </div>
+
+            <div id="adhocOrderNotice" class="alert-banner warn hidden">
+              ⚠️ <strong>Đơn ngoài danh sách Excel:</strong> Mã đơn này chưa có trong file Excel đã nạp, nhưng hệ thống <strong>VẪN ĐANG LƯU MỐC VIDEO</strong> bình thường để bạn tìm lại khi cần!
+            </div>
+
+            <!-- ITEMS LIST -->
+            <div class="packing-items-grid" id="activeItemsGrid"></div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <!-- ===================================================================== -->
+  <!-- TAB 2: NHẬP ĐƠN EXCEL/PDF & KHO ẢNH SẢN PHẨM                          -->
+  <!-- ===================================================================== -->
+  <main class="tab-panel" id="tab-catalog">
+    <div class="two-col-layout">
+      <!-- LEFT: IMPORT EXCEL / PDF & ORDERS LIST -->
+      <section class="card">
+        <div class="card-header">
+          <div>
+            <h2>1. Nạp Danh Sách Đơn Hàng Hàng Ngày</h2>
+            <p class="text-muted">Hỗ trợ file <strong>Excel (.xlsx, .xls, .csv)</strong> xuất từ Shopee, TikTok Shop, KiotViet, file tự tạo hoặc <strong>PDF phiếu in nhiệt Shopee SPX</strong>.</p>
+          </div>
+          <a href="/api/sample-excel" class="btn btn-secondary btn-sm" id="btnDownloadTemplate">⬇ Tải file Excel mẫu</a>
+        </div>
+
+        <div class="dropzone" id="orderImportDropzone">
+          <input type="file" id="orderFileInput" accept=".xlsx,.xls,.csv,.pdf" hidden />
+          <div class="dropzone-icon">📄</div>
+          <div class="dropzone-title">Kéo thả file Excel (.xlsx/.csv) hoặc PDF phiếu in đơn vào đây</div>
+          <div class="dropzone-sub">Hoặc bấm để chọn file từ máy Mac / máy tính của bạn</div>
+        </div>
+
+        <!-- OPTIONAL CUSTOM COLUMN MAPPING MODAL/BOX IF CUSTOM EXCEL -->
+        <div id="customMappingBox" class="mapping-box hidden">
+          <h3>Chọn cột tương ứng cho file Excel tự tạo của bạn</h3>
+          <div class="mapping-grid" id="mappingSelectsGrid"></div>
+          <div class="flex-row gap-8 mt-12">
+            <button class="btn btn-primary" id="btnConfirmMapping">Xác nhận nạp dữ liệu</button>
+            <button class="btn btn-ghost" id="btnCancelMapping">Hủy</button>
+          </div>
+        </div>
+
+        <div class="list-toolbar mt-16">
+          <input type="text" id="ordersFilterInput" class="input" placeholder="Tìm đơn theo mã đơn, mã vận đơn, tên sản phẩm..." />
+          <select id="ordersStatusFilter" class="input-sm">
+            <option value="all">Tất cả trạng thái</option>
+            <option value="pending">Chờ đóng</option>
+            <option value="packed">Đã đóng</option>
+          </select>
+          <button class="btn btn-ghost btn-sm text-danger" id="btnClearPendingOrders" title="Xóa các đơn chờ đóng cũ">Xóa đơn chờ cũ</button>
+        </div>
+
+        <div class="table-scroll mt-10">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Mã đơn / Vận đơn</th>
+                <th>Sản phẩm trong đơn</th>
+                <th>Tổng SL</th>
+                <th>Trạng thái</th>
+                <th>Thao tác</th>
+              </tr>
+            </thead>
+            <tbody id="importedOrdersTableBody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- RIGHT: PRODUCT IMAGES CATALOG & SMART MISSING-IMAGE ASSISTANT -->
+      <section class="card">
+        <div class="card-header">
+          <div>
+            <h2>2. Kho Hình Ảnh Sản Phẩm</h2>
+            <p class="text-muted">Tự động khớp ảnh theo Mã SKU, Tên sản phẩm & Màu sắc. Bạn có thể <strong>kéo thả ảnh</strong> hoặc bấm vào món thiếu ảnh rồi nhấn <strong>Cmd+V / Ctrl+V</strong> để dán ảnh chụp màn hình!</p>
+          </div>
+        </div>
+
+        <!-- SUB-SWITCH: MISSING FROM ORDERS vs ALL CATALOG -->
+        <div class="subtabs-bar">
+          <button class="subtab-btn active" data-catview="from-orders">
+            🔥 Sản phẩm trong đơn hôm nay (<span id="cntOrderProducts">0</span>)
+          </button>
+          <button class="subtab-btn" data-catview="all-catalog">
+            🗂 Toàn bộ kho ảnh đã lưu (<span id="cntAllCatalog">0</span>)
+          </button>
+          <button class="btn btn-primary btn-sm ml-auto" id="btnOpenAddProductModal">+ Thêm ảnh sản phẩm</button>
+        </div>
+
+        <!-- VIEW A: UNIQUE PRODUCTS EXTRACTED FROM IMPORTED ORDERS -->
+        <div id="catViewFromOrders">
+          <div class="hint-strip">
+            💡 <strong>Mẹo cực nhanh:</strong> Copy ảnh sản phẩm từ Shopee/Web rồi bấm nút <strong>"Dán ảnh (Cmd+V)"</strong> ngay tại dòng sản phẩm bên dưới — mọi đơn có món đó sẽ tự hiện ảnh!
+          </div>
+          <div class="order-products-list" id="orderProductsSummaryList"></div>
+        </div>
+
+        <!-- VIEW B: ALL SAVED CATALOG IMAGES + BULK UPLOAD -->
+        <div id="catViewAllCatalog" class="hidden">
+          <div class="dropzone compact" id="bulkImagesDropzone">
+            <input type="file" id="bulkImagesInput" accept="image/*" multiple hidden />
+            <div>🖼️ <strong>Kéo thả nhiều ảnh sản phẩm cùng lúc vào đây</strong> (Đặt tên file ảnh theo Mã/Tên SP - Màu sắc để tự khớp, VD: <code>MF0 20126002 - Xanh nhat.jpg</code>)</div>
+          </div>
+          <div class="list-toolbar mt-12">
+            <input type="text" id="catalogSearchInput" class="input" placeholder="Tìm trong kho ảnh theo tên, SKU, màu..." />
+          </div>
+          <div class="catalog-grid mt-12" id="catalogGrid"></div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <!-- ===================================================================== -->
+  <!-- TAB 3: TRA CỨU VIDEO & XUẤT CLIP (.MP4)                               -->
+  <!-- ===================================================================== -->
+  <main class="tab-panel" id="tab-search">
+    <div class="search-layout">
+      <!-- LEFT: SEARCH BAR + PACKED ORDERS LOGS -->
+      <section class="card search-sidebar">
+        <div class="search-mode-bar">
+          <button class="subtab-btn active" data-searchview="by-order">🔎 Tìm theo Mã đơn</button>
+          <button class="subtab-btn" data-searchview="by-session">🎞 Xem theo Ca quay dài</button>
+        </div>
+
+        <div id="searchByOrderPane">
+          <div class="search-filters">
+            <input
+              type="text"
+              id="videoSearchInput"
+              class="input"
+              placeholder="Gõ Mã đơn (VD: c23njknmc24), Mã vận đơn, Tên SP..."
+            />
+            <input type="date" id="videoDateFilter" class="input-sm" />
+          </div>
+          <div class="search-results-list" id="videoSearchResultsList">
+            <div class="empty-hint">Chưa có lịch sử quay đơn hàng nào.</div>
+          </div>
+        </div>
+
+        <div id="searchBySessionPane" class="hidden">
+          <div class="search-results-list" id="sessionsList"></div>
+        </div>
+      </section>
+
+      <!-- RIGHT: EVIDENCE VIDEO PLAYER & FFMPEG CLIP EXPORTER -->
+      <section class="card player-card">
+        <div id="playerEmptyState" class="active-order-empty">
+          <div class="empty-hero-icon">🎬</div>
+          <h2>Chọn một đơn hàng bên trái để xem đúng đoạn video đóng hàng</h2>
+          <p>Hệ thống sẽ mở file video quay liên tục của ca đó và <strong>tự động tua thẳng đến đúng giây bắt đầu đóng đơn</strong>, kèm nút cắt riêng clip <code>.mp4</code> gửi đối soát khiếu nại.</p>
+        </div>
+
+        <div id="playerActiveState" class="hidden">
+          <div class="player-header">
+            <div>
+              <div class="flex-row gap-8">
+                <h2 id="playerOrderTitle">Đơn: ---</h2>
+                <span class="badge emerald" id="playerClipRangeBadge">00:00 → 00:00</span>
+              </div>
+              <div class="text-muted text-sm" id="playerMetaSub">Ngày quay: ---</div>
+            </div>
+            <div class="flex-row gap-8">
+              <button class="btn btn-secondary" id="btnReplaySegment">↺ Tua lại đầu đơn</button>
+              <button class="btn btn-primary" id="btnExportOrderClip">✂️ Xuất Clip Đơn Này (.mp4)</button>
+            </div>
+          </div>
+
+          <div class="evidence-video-wrap">
+            <video id="evidenceVideo" controls playsinline></video>
+          </div>
+
+          <div class="player-controls-bar">
+            <label class="checkbox-inline">
+              <input type="checkbox" id="chkAutoPauseEnd" checked />
+              <span>Tự dừng khi hết đoạn của đơn này</span>
+            </label>
+            <div class="flex-row gap-10 ml-auto">
+              <label class="text-sm">Lấy sớm trước (giây):
+                <input type="number" id="inpExportPreroll" class="input-xs" value="2" min="0" max="30" />
+              </label>
+              <label class="text-sm">Lấy dư sau (giây):
+                <input type="number" id="inpExportPostroll" class="input-xs" value="2" min="0" max="60" />
+              </label>
+            </div>
+          </div>
+
+          <div id="exportResultBanner" class="alert-banner success hidden"></div>
+
+          <!-- ORDER ITEMS SNAPSHOT OR SESSION CHAPTERS -->
+          <div class="mt-16">
+            <h3 id="playerBottomTitle">Sản phẩm đã đóng trong đơn này</h3>
+            <div id="playerOrderItemsList" class="mini-items-row mt-8"></div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <!-- ===================================================================== -->
+  <!-- TAB 4: LƯU TRỮ 30 NGÀY & HƯỚNG DẪN KẾT NỐI MAC + ĐIỆN THOẠI           -->
+  <!-- ===================================================================== -->
+  <main class="tab-panel" id="tab-settings">
+    <div class="two-col-layout">
+      <!-- STORAGE & SETTINGS -->
+      <section class="card">
+        <h2>⚙️ Quản Lý Dung Lượng Lưu Trữ (30 Ngày) & Cấu Hình Quay</h2>
+        <p class="text-muted mt-4">Video được lưu trực tiếp trên ổ cứng máy Mac tại thư mục <code>storage/videos/</code> và tự động xóa các video cũ quá số ngày quy định.</p>
+
+        <div class="stats-cards-grid mt-16">
+          <div class="stat-box">
+            <div class="stat-label">Dung lượng Video đang chiếm</div>
+            <div class="stat-val" id="statVideoSize">0 MB</div>
+            <div class="stat-sub" id="statVideoFiles">0 ca quay</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">Clip lẻ đã cắt (.mp4)</div>
+            <div class="stat-val" id="statExportSize">0 MB</div>
+            <div class="stat-sub" id="statExportFiles">0 clip</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">Tổng đơn đã ghi hình</div>
+            <div class="stat-val" id="statRecordedOrders">0</div>
+            <div class="stat-sub">Tra cứu tức thì</div>
+          </div>
+        </div>
+
+        <form id="settingsForm" class="settings-form mt-20">
+          <div class="form-row">
+            <label>Thời gian tự động giữ video trên máy (ngày)</label>
+            <input type="number" id="setRetentionDays" class="input" min="1" max="365" value="30" />
+            <small class="text-muted">Mặc định: 30 ngày. Các ca quay cũ hơn mốc này sẽ tự động được dọn dẹp khi mở app.</small>
+          </div>
+
+          <div class="form-row">
+            <label>Chất lượng quay Video liên tục</label>
+            <select id="setVideoQuality" class="input">
+              <option value="720p">720p HD Tiết kiệm (~650 MB/giờ • Khuyên dùng lưu 30 ngày)</option>
+              <option value="1080p">1080p Full HD Siêu nét (~1.2 GB/giờ)</option>
+            </select>
+          </div>
+
+          <div class="form-row">
+            <label>Tự động chia nhỏ file video liên tục mỗi (phút)</label>
+            <input type="number" id="setAutoSplitMinutes" class="input" min="10" max="120" value="30" />
+            <small class="text-muted">App chờ đúng lúc chuyển giữa 2 đơn để tách file mới nên không bao giờ cắt đôi video của 1 đơn hàng.</small>
+          </div>
+
+          <div class="form-row-2col">
+            <div>
+              <label>Đệm trước khi quét đơn (giây)</label>
+              <input type="number" id="setPrerollSec" class="input" min="0" max="20" value="2" />
+            </div>
+            <div>
+              <label>Đệm sau khi xong đơn (giây)</label>
+              <input type="number" id="setPostrollSec" class="input" min="0" max="30" value="2" />
+            </div>
+          </div>
+
+          <div class="form-row">
+            <label class="checkbox-inline">
+              <input type="checkbox" id="setSoundEnabled" checked />
+              <span>Phát âm thanh "TÍT!" to rõ khi nhận diện được đơn mới</span>
+            </label>
+          </div>
+
+          <div class="flex-row gap-10 mt-16">
+            <button type="submit" class="btn btn-primary">💾 Lưu cấu hình</button>
+            <button type="button" class="btn btn-secondary" id="btnRunCleanupNow">🧹 Dọn video quá hạn ngay</button>
+          </div>
+        </form>
+      </section>
+
+      <!-- HARDWARE SETUP GUIDE FOR MAC + VIVO X200 PRO / IPHONE 7 PLUS -->
+      <section class="card guide-card">
+        <h2>📱 Hướng Dẫn Kết Nối Điện Thoại Với Máy Mac Bền Bỉ Cả Ngày</h2>
+        <div class="guide-steps mt-12">
+          <div class="guide-item">
+            <div class="guide-num">1</div>
+            <div>
+              <strong>Kết nối Vivo X200 Pro hoặc iPhone 7 Plus làm Camera qua cáp USB</strong>
+              <p>Cài ứng dụng miễn phí <strong>Camo Studio</strong> (hoặc <strong>DroidCam OBS</strong>) trên máy Mac và app tương ứng trên điện thoại. Cắm cáp USB trực tiếp từ điện thoại vào Mac để vừa truyền hình ảnh 0 độ trễ, vừa sạc pin không sợ sập nguồn giữa ca.</p>
+            </div>
+          </div>
+          <div class="guide-item">
+            <div class="guide-num">2</div>
+            <div>
+              <strong>Chọn Camera trong Bàn Đóng Hàng</strong>
+              <p>Sang tab <strong>Bàn Đóng Hàng</strong>, ở ô chọn Camera góc trên khung hình, chọn <code>Camo Camera</code> / <code>DroidCam</code>. Treo điện thoại trên giá đỡ chiếu thẳng xuống mặt bàn đóng hàng.</p>
+            </div>
+          </div>
+          <div class="guide-item">
+            <div class="guide-num">3</div>
+            <div>
+              <strong>Quy trình đóng 1 đơn mất 1 giây thao tác</strong>
+              <p>Đầu ca nạp file Excel đơn hàng -> Bấm <strong>Bắt đầu ca quay liên tục</strong> -> Mỗi khi cầm 1 phiếu in nhiệt mới, đặt ngửa tờ phiếu dưới camera ~1 giây -> Máy kêu <strong>"TÍT!"</strong>, tự hiện ảnh từng món + số lượng lên màn hình Mac và tự chốt mốc video của đơn trước đó!</p>
+            </div>
+          </div>
+          <div class="guide-item">
+            <div class="guide-num">4</div>
+            <div>
+              <strong>Phím tắt thao tác nhanh (khi không quét QR)</strong>
+              <p>
+                • <code>F2</code>: Hoàn tất đơn đang đóng hiện tại (dùng cho đơn cuối cùng trước khi nghỉ).<br />
+                • <code>F4</code>: Chuyển nhanh sang đơn chờ đóng kế tiếp trong danh sách.<br />
+                • Gõ <strong>4-5 ký tự cuối</strong> của mã đơn vào ô tìm nhanh rồi bấm <code>Enter</code> để nhảy đơn tức thì.
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <!-- ===================================================================== -->
+  <!-- MODAL: ADD / PASTE PRODUCT IMAGE                                      -->
+  <!-- ===================================================================== -->
+  <div id="productImageModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="modalProductTitle">Thêm / Gắn Ảnh Sản Phẩm</h3>
+        <button class="btn btn-ghost btn-sm" id="btnCloseProductModal">✕</button>
+      </div>
+      <form id="productModalForm">
+        <div class="form-row">
+          <label>Tên sản phẩm (hoặc từ khóa mã SP như <code>MF0 20126002</code>)</label>
+          <input type="text" id="modProdName" class="input" required placeholder="VD: Generos Quần Jean nam Form Regular Ống Đứng MF0 20126002" />
+        </div>
+        <div class="form-row-2col">
+          <div>
+            <label>Màu sắc / Phân loại</label>
+            <input type="text" id="modProdVariation" class="input" placeholder="VD: Xanh nhạt" />
+          </div>
+          <div>
+            <label>Mã SKU (không bắt buộc)</label>
+            <input type="text" id="modProdSku" class="input" placeholder="VD: MF0-20126002-XN" />
+          </div>
+        </div>
+
+        <div class="paste-zone mt-12" id="modalPasteZone" tabindex="0">
+          <input type="file" id="modProdFile" accept="image/*" hidden />
+          <img id="modPreviewImg" class="modal-img-preview hidden" alt="Preview" />
+          <div id="modPastePrompt">
+            <div style="font-size:28px">📋 / 🖼️</div>
+            <div><strong>Nhấn Cmd+V (Mac) / Ctrl+V để dán ảnh vừa copy</strong></div>
+            <div class="text-muted text-sm">Hoặc bấm vào đây để chọn file ảnh từ máy tính</div>
+          </div>
+        </div>
+
+        <div class="flex-row gap-8 mt-16 justify-end">
+          <button type="button" class="btn btn-ghost" id="btnCancelProductModal">Hủy</button>
+          <button type="submit" class="btn btn-primary">💾 Lưu ảnh sản phẩm</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: FULLSCREEN IMAGE LIGHTBOX -->
+  <div id="imageLightbox" class="modal-backdrop hidden">
+    <div class="lightbox-wrap">
+      <img id="lightboxImg" src="" alt="Zoom" />
+      <div id="lightboxCaption" class="lightbox-caption"></div>
+    </div>
+  </div>
+
+  <!-- OFFLINE QR & BARCODE DECODERS -->
+  <script src="/vendor/jsqr.js"></script>
+  <script src="/vendor/zxing.min.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

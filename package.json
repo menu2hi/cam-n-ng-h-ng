@@ -1,0 +1,22 @@
+{
+  "name": "packing-video-station",
+  "version": "1.0.0",
+  "description": "He thong quay video dong hang lien tuc, hien thi san pham kem anh va tra cuu/xuat clip theo ma don (Mac & Windows)",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node --no-warnings src/server.js",
+    "dev": "node --no-warnings --watch src/server.js",
+    "seed": "node --no-warnings scripts/generate-sample.js"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "dependencies": {
+    "@zxing/library": "^0.21.3",
+    "express": "^4.21.2",
+    "jsqr": "^1.4.0",
+    "multer": "^1.4.5-lts.1",
+    "pdf-parse": "^1.1.1",
+    "xlsx": "^0.18.5"
+  }
+}
